@@ -56,6 +56,9 @@ pub(super) async fn search(
     let size = count.clamp(1, MAX_COUNT).to_string();
     let fields = FIELDS.join(",");
     let qbase64 = base64_encode(query);
+    // The key travels as a query parameter, so a reqwest error that keeps the
+    // request URL would copy it into the transcript; strip the URL from every
+    // transport error and redact the key from any server-provided detail.
     let response = client
         .get(url)
         .query(&[
@@ -69,20 +72,20 @@ pub(super) async fn search(
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|error| format!("FOFA 搜索请求失败：{error}"))?;
+        .map_err(|error| format!("FOFA 搜索请求失败：{}", error.without_url()))?;
     let status = response.status();
     let body = response
         .text()
         .await
-        .map_err(|error| format!("FOFA 搜索读取响应失败：{error}"))?;
+        .map_err(|error| format!("FOFA 搜索读取响应失败：{}", error.without_url()))?;
     if !status.is_success() {
-        return Err(status_error(status.as_u16(), &body));
+        return Err(status_error(status.as_u16(), &body, api_key));
     }
     let value: Value =
         serde_json::from_str(&body).map_err(|error| format!("FOFA 响应不是 JSON：{error}"))?;
     // FOFA reports most failures in a 200 response, so the body decides.
     if value.get("error").and_then(Value::as_bool).unwrap_or(false) {
-        return Err(application_error(&value));
+        return Err(application_error(&value, api_key));
     }
     Ok(parse(&value))
 }
@@ -155,14 +158,29 @@ pub(super) fn parse(value: &Value) -> FofaSearch {
 }
 
 /// Explain a `{"error": true}` response with FOFA's own `errmsg`.
-fn application_error(value: &Value) -> String {
+fn application_error(value: &Value, api_key: &str) -> String {
     let message = value
         .get("errmsg")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|message| !message.is_empty())
         .unwrap_or("接口返回错误但没有说明原因");
-    format!("FOFA 搜索失败：{message}{}", error_hint(message))
+    // Classify the failure before redaction: the key itself may be the only
+    // word that identifies an authentication error.
+    let hint = error_hint(message);
+    format!("FOFA 搜索失败：{}{hint}", redact_secret(message, api_key))
+}
+
+/// Remove the key from a message that may echo request details.
+///
+/// FOFA takes the key as a query parameter, so an upstream proxy or a detailed
+/// error page can copy it into the body; transcripts must never carry it.
+fn redact_secret(message: &str, api_key: &str) -> String {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return message.to_string();
+    }
+    message.replace(api_key, "***")
 }
 
 /// A short reminder for the failure classes users hit most often.
@@ -189,7 +207,7 @@ fn error_hint(message: &str) -> &'static str {
 }
 
 /// Explain a non-success status with the API's own error detail when present.
-fn status_error(status: u16, body: &str) -> String {
+fn status_error(status: u16, body: &str, api_key: &str) -> String {
     let detail = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|value| {
@@ -204,7 +222,10 @@ fn status_error(status: u16, body: &str) -> String {
         429 => "（请求过于频繁或超出配额，稍后再试）",
         _ => "",
     };
-    format!("FOFA 搜索失败：HTTP {status}{hint} {detail}")
+    format!(
+        "FOFA 搜索失败：HTTP {status}{hint} {}",
+        redact_secret(&detail, api_key)
+    )
 }
 
 /// Encode the query as standard base64 (RFC 4648 with `=` padding), which is
@@ -316,39 +337,78 @@ mod tests {
 
     #[test]
     fn application_errors_surface_errmsg_and_a_hint() {
-        let error = application_error(&serde_json::json!({
-            "error": true,
-            "errmsg": "[-401] key is invalid"
-        }));
+        let error = application_error(
+            &serde_json::json!({
+                "error": true,
+                "errmsg": "[-401] key is invalid"
+            }),
+            "secret-key",
+        );
         assert!(error.contains("搜索失败"), "{error}");
         assert!(error.contains("key is invalid"), "{error}");
         assert!(error.contains("FOFA_API_KEY"), "{error}");
 
-        let quota = application_error(&serde_json::json!({
-            "error": true,
-            "errmsg": "F点余额不足"
-        }));
+        let quota = application_error(
+            &serde_json::json!({
+                "error": true,
+                "errmsg": "F点余额不足"
+            }),
+            "secret-key",
+        );
         assert!(quota.contains("F 点"), "{quota}");
 
         // The real endpoint answers an unknown key this way (HTTP 200).
-        let invalid = application_error(&serde_json::json!({
-            "error": true,
-            "errmsg": "[-700] 账号无效"
-        }));
+        let invalid = application_error(
+            &serde_json::json!({
+                "error": true,
+                "errmsg": "[-700] 账号无效"
+            }),
+            "secret-key",
+        );
         assert!(invalid.contains("账号无效"), "{invalid}");
         assert!(invalid.contains("FOFA_API_KEY"), "{invalid}");
 
-        let bare = application_error(&serde_json::json!({"error": true}));
+        let bare = application_error(&serde_json::json!({"error": true}), "secret-key");
         assert!(bare.contains("没有说明原因"), "{bare}");
     }
 
     #[test]
+    fn error_details_never_echo_the_key() {
+        // A proxy or error page may copy the whole request into its message;
+        // the key must be replaced before it reaches the transcript.
+        let echoed = application_error(
+            &serde_json::json!({
+                "error": true,
+                "errmsg": "bad request: /api/v1/search/all?key=fofa-secret&qbase64=x"
+            }),
+            "fofa-secret",
+        );
+        assert!(!echoed.contains("fofa-secret"), "{echoed}");
+        assert!(echoed.contains("***"), "{echoed}");
+
+        let status = status_error(
+            400,
+            r#"{"error":true,"errmsg":"key fofa-secret rejected"}"#,
+            "fofa-secret",
+        );
+        assert!(!status.contains("fofa-secret"), "{status}");
+        assert!(status.contains("***"), "{status}");
+
+        // A short/empty key must not mangle an unrelated message.
+        assert_eq!(redact_secret("nothing to hide", ""), "nothing to hide");
+    }
+
+    #[test]
     fn errors_explain_the_status() {
-        let unauthorized = status_error(401, r#"{"error":true,"errmsg":"Unauthorized"}"#);
+        let unauthorized = status_error(
+            401,
+            r#"{"error":true,"errmsg":"Unauthorized"}"#,
+            "secret-key",
+        );
         assert!(unauthorized.contains("HTTP 401"), "{unauthorized}");
         assert!(unauthorized.contains("FOFA_API_KEY"), "{unauthorized}");
         assert!(unauthorized.contains("Unauthorized"), "{unauthorized}");
-        let limited = status_error(429, "");
+        let limited = status_error(429, "", "secret-key");
         assert!(limited.contains("频繁"), "{limited}");
     }
 

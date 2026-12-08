@@ -326,11 +326,19 @@ pub fn view(settings: &SearchSettings) -> SearchView {
     view_with(settings, &|name| std::env::var(name).ok())
 }
 
-/// Default query for `/search test`, written in the selected provider's
-/// grammar: FOFA rejects ordinary web keywords, so its sample is a FOFA query.
+/// Default query for `/search test`, written in the grammar of the provider
+/// that will answer it: FOFA rejects ordinary web keywords, so its sample is a
+/// FOFA query. The environment override wins over `config.json`, exactly like
+/// every real search.
 pub fn sample_query(settings: &SearchSettings) -> &'static str {
-    match settings.provider.as_deref().map(str::trim) {
-        Some(name) if name.eq_ignore_ascii_case("fofa") => "app=\"Apache\"",
+    sample_query_with(settings, &|name| std::env::var(name).ok())
+}
+
+/// [`sample_query`] with an injectable environment (tests).
+fn sample_query_with(settings: &SearchSettings, env: Env<'_>) -> &'static str {
+    let resolver = Resolver { settings, env };
+    match resolver.resolve_provider(None) {
+        Ok(Provider::Fofa) => "app=\"Apache\"",
         _ => "duckweed 红队",
     }
 }
@@ -871,11 +879,16 @@ mod tests {
         .await;
         assert!(output.contains("FOFA 搜索请求失败"), "{output}");
         assert!(!output.contains("DuckDuckGo"), "{output}");
+        assert!(
+            !output.contains("fofa-secret"),
+            "the key must not leak through the request URL: {output}"
+        );
     }
 
     #[tokio::test]
     async fn a_fofa_application_error_surfaces_errmsg() {
-        let body = r#"{"error":true,"errmsg":"[-401] key is invalid"}"#;
+        // The server echoes the key; the transcript must show a redacted copy.
+        let body = r#"{"error":true,"errmsg":"[-401] bad-key is invalid"}"#;
         let (port, _request) = serve_once(body);
         let base = format!("http://127.0.0.1:{port}");
         let config = with_fofa(settings(Some("fofa"), Some(&base), None, None), "bad-key");
@@ -886,8 +899,12 @@ mod tests {
             &env,
         )
         .await;
-        assert!(output.contains("key is invalid"), "{output}");
+        assert!(output.contains("invalid"), "{output}");
         assert!(output.contains("FOFA_API_KEY"), "{output}");
+        assert!(
+            !output.contains("bad-key"),
+            "the key must be redacted from server error details: {output}"
+        );
         assert!(!output.contains("DuckDuckGo"), "{output}");
     }
 
@@ -944,17 +961,31 @@ mod tests {
     }
 
     #[test]
-    fn the_test_query_follows_the_selected_grammar() {
+    fn the_test_query_follows_the_resolved_provider() {
+        let env = env_from(&[]);
         assert_eq!(
-            sample_query(&settings(Some("fofa"), None, None, None)),
+            sample_query_with(&settings(Some("fofa"), None, None, None), &env),
             "app=\"Apache\""
         );
         assert_eq!(
-            sample_query(&settings(Some("brave"), None, None, None)),
+            sample_query_with(&settings(Some("brave"), None, None, None), &env),
             "duckweed 红队"
         );
         assert_eq!(
-            sample_query(&settings(None, None, None, None)),
+            sample_query_with(&settings(None, None, None, None), &env),
+            "duckweed 红队"
+        );
+
+        // The environment override wins, so `/search test` keeps FOFA grammar
+        // even when config.json does not name the provider.
+        let fofa_by_env = env_from(&[("DUCKWEED_SEARCH_PROVIDER", "fofa")]);
+        assert_eq!(
+            sample_query_with(&settings(None, None, None, None), &fofa_by_env),
+            "app=\"Apache\""
+        );
+        let brave_by_env = env_from(&[("DUCKWEED_SEARCH_PROVIDER", "brave")]);
+        assert_eq!(
+            sample_query_with(&settings(Some("fofa"), None, None, None), &brave_by_env),
             "duckweed 红队"
         );
     }
