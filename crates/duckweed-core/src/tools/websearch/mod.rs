@@ -926,6 +926,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn array_rows_without_addresses_are_a_normal_empty_result() {
+        // Legitimate array rows that carry no host/ip are filtered by the
+        // existing rule; that must read as "no assets", not a format error.
+        let body = r#"{"error":false,"size":1,"results":[["","","","","","","","","",""]]}"#;
+        let (port, _request) = serve_once(body);
+        let base = format!("http://127.0.0.1:{port}");
+        let config = with_fofa(
+            settings(Some("fofa"), Some(&base), None, None),
+            "fofa-secret",
+        );
+        let env = env_from(&[]);
+        let output = run_with(
+            &serde_json::json!({ "query": "app=\"Apache\"" }),
+            &config,
+            &env,
+        )
+        .await;
+        assert!(output.contains("没有找到匹配的资产"), "{output}");
+        assert!(!output.contains("无法识别的结果格式"), "{output}");
+    }
+
+    #[tokio::test]
     async fn fofa_errors_are_reported_instead_of_replayed_on_duckduckgo() {
         // A connection error has no FOFA grammar to translate, so no web
         // fallback may run (that would hit the real network in a unit test).

@@ -91,34 +91,28 @@ pub(super) async fn search(
     if value.get("error").and_then(Value::as_bool).unwrap_or(false) {
         return Err(application_error(&value, api_key));
     }
-    let found = parse(&value);
-    // Never report "no assets" when the response did contain rows: that would
-    // hide an unexpected row shape (the original `r_type=json` bug) behind an
-    // empty search.
-    if found.results.is_empty()
-        && value
-            .get("results")
-            .and_then(Value::as_array)
-            .is_some_and(|rows| !rows.is_empty())
-    {
-        return Err(
-            "FOFA 返回了无法识别的结果格式：results 行不是按 fields 顺序的数组（例如接口返回了 r_type=json 的对象行）"
-                .to_string(),
-        );
-    }
-    Ok(found)
+    parse(&value)
 }
 
 /// Turn the API response into results.
-pub(super) fn parse(value: &Value) -> FofaSearch {
+///
+/// `results` rows must be arrays ordered like `fields` (FOFA's default shape).
+/// Any other row shape is an error rather than a silent filter: `r_type=json`
+/// returns field-keyed objects and would otherwise look like an empty search.
+/// Rows that *are* arrays but carry neither `host` nor `ip` are skipped, and an
+/// all-filtered response stays a legitimate "no assets" result.
+pub(super) fn parse(value: &Value) -> Result<FofaSearch, String> {
     let total = value.get("size").and_then(Value::as_u64);
     let mut results = Vec::new();
-    let Some(rows) = value.get("results").and_then(Value::as_array) else {
-        return FofaSearch { results, total };
+    let Some(rows) = value.get("results") else {
+        return Ok(FofaSearch { results, total });
+    };
+    let Some(rows) = rows.as_array() else {
+        return Err(unexpected_rows_message());
     };
     for row in rows {
         let Some(row) = row.as_array() else {
-            continue;
+            return Err(unexpected_rows_message());
         };
         let field = |name: &str| {
             FIELDS
@@ -173,7 +167,13 @@ pub(super) fn parse(value: &Value) -> FofaSearch {
             snippet: pieces.join(" · "),
         });
     }
-    FofaSearch { results, total }
+    Ok(FofaSearch { results, total })
+}
+
+/// Explain a `results` shape that is not the documented array-of-arrays.
+fn unexpected_rows_message() -> String {
+    "FOFA 返回了无法识别的结果格式：results 行不是按 fields 顺序的数组（例如接口返回了 r_type=json 的对象行）"
+        .to_string()
 }
 
 /// Explain a `{"error": true}` response with FOFA's own `errmsg`.
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn parses_rows_in_requested_field_order() {
         let value: Value = serde_json::from_str(FIXTURE).expect("json");
-        let found = parse(&value);
+        let found = parse(&value).expect("parse");
         assert_eq!(found.total, Some(8555));
         assert_eq!(found.results.len(), 2);
         assert_eq!(found.results[0].title, "Example Site");
@@ -338,22 +338,51 @@ mod tests {
     #[test]
     fn an_empty_result_set_still_reports_the_total() {
         let value = serde_json::json!({"error": false, "size": 0, "results": []});
-        let found = parse(&value);
+        let found = parse(&value).expect("parse");
         assert!(found.results.is_empty());
         assert_eq!(found.total, Some(0));
         assert!(parse(&serde_json::json!({"error": false}))
+            .expect("parse")
             .results
             .is_empty());
     }
 
     #[test]
-    fn a_row_without_a_host_is_skipped() {
+    fn array_rows_without_a_host_are_skipped() {
+        // Legitimate array rows that carry no address are dropped, but the
+        // response is still a normal "no assets" result, not a format error.
         let value = serde_json::json!({
             "error": false,
             "size": 1,
             "results": [["", "", "", "", "", "", "", "", "", ""]]
         });
-        assert!(parse(&value).results.is_empty());
+        let found = parse(&value).expect("parse");
+        assert!(found.results.is_empty());
+        assert_eq!(found.total, Some(1));
+    }
+
+    #[test]
+    fn object_rows_are_a_format_error() {
+        // `r_type=json` returns field-keyed objects; reporting them as an
+        // empty search is what hid the original bug.
+        let value = serde_json::json!({
+            "error": false,
+            "size": 1,
+            "results": [{"host": "example.com", "port": 443}]
+        });
+        let error = parse(&value).err().expect("object rows");
+        assert!(error.contains("无法识别的结果格式"), "{error}");
+
+        // A mixed response must not silently drop the object rows either.
+        let mixed = serde_json::json!({
+            "error": false,
+            "size": 2,
+            "results": [
+                ["https://example.com", "example.com", "203.0.113.10"],
+                {"host": "example.org", "port": 80}
+            ]
+        });
+        assert!(parse(&mixed).is_err());
     }
 
     #[test]
