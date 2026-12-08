@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/harness-llm", "crates/duckweed-core", "crates/duckweed-cli"]
+
+[workspace.package]
+version = "0.1.4"
+edition = "2021"
+license = "MIT"
+authors = ["Duckweed contributors"]
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time", "process"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-util = "0.3"
+async-stream = "0.3"
+thiserror = "2"
+anyhow = "1"
+regex = "1"
+clap = { version = "4", features = ["derive"] }
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream"] }
+unicode-width = "0.2"
+pulldown-cmark = { version = "0.13", default-features = false }

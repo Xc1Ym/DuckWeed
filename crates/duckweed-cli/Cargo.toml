@@ -1,0 +1,33 @@
+[package]
+name = "duckweed-cli"
+description = "Duckweed interactive chat CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "duckweed"
+path = "src/main.rs"
+
+[dependencies]
+harness-llm = { path = "../harness-llm" }
+duckweed-core = { path = "../duckweed-core" }
+tokio.workspace = true
+futures-util.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+unicode-width.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+regex = "1"
+flate2 = "1"
+pulldown-cmark.workspace = true
+
+[dev-dependencies]
+# The TUI tests put the runtime into streaming/compacting states to exercise
+# keys and rendering. The `testing` feature is dev-only, so the hooks are
+# absent from a normal/release build; see docs/core-api-completion.md.
+duckweed-core = { path = "../duckweed-core", features = ["testing"] }

@@ -1,0 +1,24 @@
+[package]
+name = "duckweed-core"
+description = "Duckweed engine shared by the terminal and web front-ends"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Test-only constructors/mutators (they bypass trust and run state). Only
+# `[dev-dependencies]` may enable this; it must never appear in a normal
+# dependency, and release builds do not enable it. scripts/check-arch.sh
+# enforces that placement.
+testing = []
+
+[dependencies]
+harness-llm = { path = "../harness-llm" }
+tokio.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+regex = "1"
+flate2 = "1"

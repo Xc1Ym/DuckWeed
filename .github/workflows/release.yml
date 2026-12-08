@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build the release for
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Create release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check tag against workspace version
+        id: tag
+        run: |
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [ "v$version" != "$tag" ]; then
+            echo "tag $tag does not match workspace version $version" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.tag.outputs.tag }}" \
+            --verify-tag --generate-notes \
+            --title "${{ steps.tag.outputs.tag }}"
+
+  build:
+    name: Build ${{ matrix.asset }}
+    needs: release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # A platform that fails to build must not block the other assets.
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            asset: duckweed-macos
+          - os: ubuntu-latest
+            asset: duckweed-linux
+          - os: windows-latest
+            asset: duckweed-windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Upload binary and checksum
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          case "${{ runner.os }}" in
+            macOS)   src="target/release/duckweed";     asset="${{ matrix.asset }}-$(uname -m)" ;;
+            Linux)   src="target/release/duckweed";     asset="${{ matrix.asset }}-$(uname -m)" ;;
+            Windows) src="target/release/duckweed.exe"; asset="${{ matrix.asset }}-x86_64.exe" ;;
+          esac
+          cp "$src" "$asset"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$asset" > "$asset.sha256"
+          else
+            shasum -a 256 "$asset" > "$asset.sha256"
+          fi
+          gh release upload "$TAG" "$asset" "$asset.sha256" --clobber
