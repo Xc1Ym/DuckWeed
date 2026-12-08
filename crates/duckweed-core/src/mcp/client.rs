@@ -83,8 +83,9 @@ impl McpClient {
     /// handshake, or one configured with a forced revision, is spoken to in the
     /// stateless mode instead (no `initialize`, no session; the revision travels
     /// in the `MCP-Protocol-Version` header for HTTP).
-    /// Test-only convenience wrapper without protocol/OAuth options.
-    #[cfg(test)]
+    /// Test-only convenience wrapper without protocol/OAuth options. Unix only:
+    /// the stdio tests drive the mock server through bash.
+    #[cfg(all(test, unix))]
     pub(crate) async fn connect(
         name: &str,
         endpoint: &Endpoint,

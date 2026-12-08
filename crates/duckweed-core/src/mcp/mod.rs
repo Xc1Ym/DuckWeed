@@ -40,8 +40,9 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_default()
 }
 
-/// A mock MCP server for the transport tests.
-#[cfg(test)]
+/// A mock MCP server for the transport tests. Unix only: the helpers run the
+/// server through bash.
+#[cfg(all(test, unix))]
 pub(crate) mod testing {
     use super::config::Endpoint;
 
