@@ -1,32 +1,111 @@
-# Duckweed · 浮萍
+<p align="center">
+  <img src="docs-public/assets/duckweed-mark.svg" width="132" alt="Duckweed 图标">
+</p>
 
-Duckweed 是一个用 Rust 写的 AI 红队终端：把大模型接进授权范围内的安全作业，对话、工具调用、权限审批、子代理、技能与 MCP 都放在一个全屏 TUI 里，会话和配置全部留在本地 `~/.duckweed/`。
+<h1 align="center">Duckweed · 浮萍</h1>
 
+<p align="center">
+  用 Rust 写的 AI 红队终端 —— 面向授权范围内的挖洞、攻防与 CTF 作业：<br>
+  对话、工具调用、权限审批、子代理、技能与 MCP 都收在一个全屏 TUI 里，会话与配置全部留在本地。
+</p>
+
+<p align="center">
+  <a href="https://github.com/Xc1Ym/DuckWeed-CLI/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Xc1Ym/DuckWeed-CLI/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE-MIT"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-63BD55.svg"></a>
+  <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-079AB7.svg?logo=rust&logoColor=white">
+  <img alt="macOS / Linux / Windows" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-555555.svg">
+</p>
+
+> [!WARNING]
 > 仅用于已获得明确授权的安全测试。使用者对自身行为负责。
 
-## 编译
+## 特性
+
+- **一个界面完成整场作业** —— 消息流、工具调用、审批面板、计划与子代理视图都在同一个全屏 TUI 里；工具调用可折叠，支持鼠标拖选复制和多行粘贴。
+- **多协议、多厂商** —— OpenAI Chat、OpenAI Responses、Anthropic 三种 wire format；内置 DeepSeek、智谱、OpenCode Zen / Go、OpenAI、Anthropic、Kimi 等端点，也能填自定义 Base URL 接任意兼容服务。
+- **权限审批在执行路径上强制** —— plan / manual / auto / accept-edits 四档；危险命令执行前弹出完整命令供确认，可单次允许、也可会话内始终允许。
+- **可扩展** —— MCP 服务器、Skills、生命周期 Hooks、插件、跨会话记忆、Web 搜索，新能力都按模块接入、经同一权限入口生效。
+- **后台与多代理** —— 子代理面板、后台任务与交互式 PTY 会话，`Ctrl-G` 与 `/tasks` 随时查看、中断和回收。
+- **本地优先** —— 会话历史、配置与记忆都在 `~/.duckweed/` 和项目的 `.duckweed/` 里，模型请求直连你配置的端点，没有额外后端。
+- **三平台原生** —— macOS、Linux、Windows 都有终端界面；Windows 上额外提供 PowerShell 7 的 `pwsh` 工具。
+
+## 快速开始
+
+### 从源码编译
 
 ```bash
-cargo build --release   # 产物：target/release/duckweed
-```
-
-需要 Rust stable 1.88+；也可以在 Releases 下载三平台预编译二进制。
-
-Windows 的 `duckweed.exe` 在编译时由 `build.rs` 内嵌 `crates/duckweed-cli/assets/duckweed.ico`，资源管理器里显示图标与版本信息。macOS 与 Linux 的可执行文件格式没有图标槽位，裸二进制不带图标。图标源文件是 `docs-public/assets/duckweed-mark.svg` 与同名 1024px PNG；改动图标后运行 `python3 scripts/build_icons.py` 重新生成 `.ico`（需要 macOS 的 `sips`）。
-
-## 用法
-
-```bash
+# 需要 Rust stable 1.88+
+cargo build --release          # 产物：target/release/duckweed
 ./target/release/duckweed
 ```
 
-首次启动按向导选择协议、厂商、API Key 和模型即可；也可以用 `--provider`、`--base-url`、`--api-key`、`--model` 直接跳过向导。进入界面后输入 `/` 唤起命令面板，`/help` 查看帮助。
+也可以从 [Releases](https://github.com/Xc1Ym/DuckWeed-CLI/releases) 下载 macOS / Linux / Windows 预编译二进制。
 
-更多文档：[用法](docs-public/usage.md) · [能力](docs-public/features.md) · [协议](docs-public/protocols.md) · [插件](docs-public/plugins.md) · [限制](docs-public/limitations.md) · [开发](docs-public/development.md) · [贡献](docs-public/contributing.md)。
+### 首次启动
 
-## 二次开发
+不传参数时按向导依次选择接入协议、模型公司、API Key 和模型，配置写入 `~/.duckweed/config.json`，下次启动直达对话。也可以跳过向导：
 
-`crates/harness-llm`（模型协议）→ `crates/duckweed-core`（引擎）→ `crates/duckweed-cli`（终端界面）单向依赖，前端只负责采集输入、渲染和回传选择。提交前跑通：
+```bash
+duckweed --provider openai-chat \
+  --base-url https://api.deepseek.com \
+  --api-key "$DEEPSEEK_API_KEY"
+```
+
+进入界面后输入 `/` 唤起命令面板，`/help` 查看帮助，`/resume` 恢复当前目录的历史会话。
+
+### 没有 API Key 时
+
+仓库自带 mock SSE 服务，可以联调三种协议，适合跑自动化验证：
+
+```bash
+python3 scripts/mock_sse_server.py &
+./target/debug/duckweed --plain --provider openai-chat \
+  --base-url http://127.0.0.1:18765/v1 --api-key test --model mock-model
+```
+
+## 协议与模型接入
+
+| 协议 | 适用场景 |
+| --- | --- |
+| OpenAI Chat Completions | 兼容面最广：DeepSeek、智谱、OpenCode、OpenAI、Kimi 等 |
+| OpenAI Responses | OpenAI 新版 Responses API，以及 DeepSeek、智谱、Kimi 的兼容端点 |
+| Anthropic Messages | Anthropic 官方，以及 DeepSeek、智谱、OpenCode、Kimi 的 Anthropic 兼容端点 |
+
+- `--provider` 对应 `openai-chat`、`openai-responses`、`anthropic`；不指定时由启动向导选择。
+- 内置厂商：DeepSeek、智谱 API、智谱 Coding Plan、OpenCode Zen / Go、OpenAI、Anthropic、Kimi，最后一项是「自定义 Base URL」。
+- 模型列表从各厂远端 `models` 接口拉取，不内置模型名。
+- Base URL 带不带 `/v1` 都可以，请求失败会自动换另一种形式回退。
+
+端点矩阵、URL 回退顺序、额外请求头与错误码见 [protocols.md](docs-public/protocols.md)。
+
+## 文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [使用参考](docs-public/usage.md) | 按键、斜杠命令、状态栏、行式模式 |
+| [能力与运行机制](docs-public/features.md) | 上下文压缩、技能、MCP、子代理、后台任务、Hooks、插件、记忆、权限 |
+| [协议与思考强度](docs-public/protocols.md) | 三种 wire format、端点矩阵、URL 回退、超时与重试 |
+| [插件](docs-public/plugins.md) | 插件结构、开发与安装 |
+| [已知限制](docs-public/limitations.md) | 当前边界与不支持的场景 |
+| [开发与本地验证](docs-public/development.md) | 构建、测试、发版、目录结构 |
+| [贡献指南](docs-public/contributing.md) | Issue / PR 约定与检查项 |
+
+## 架构
+
+```
+harness-llm      三种 wire format 的流式客户端与请求策略
+      │
+duckweed-core    引擎：agent 循环、会话运行时、工具、权限、技能、子代理、
+                 后台任务、Hooks、插件、记忆、MCP 客户端
+      │
+duckweed-cli     终端前端（二进制 duckweed）：全屏 TUI 与 --plain 行式模式
+```
+
+依赖方向单向：前端只负责采集输入、渲染界面和回传选择，业务规则与状态都在引擎里。
+
+## 开发与验证
+
+提交前跑通：
 
 ```bash
 cargo fmt --all --check
@@ -35,7 +114,14 @@ cargo test --all --locked
 bash scripts/check-arch.sh
 ```
 
-没有 API Key 时可以用 `scripts/mock_sse_server.py` 起本地 mock 服务联调。
+CI 在 push 到 `main` 与 PR 时跑同一套检查（Linux / macOS / Windows 三平台，格式化与架构护栏只在 Linux 上执行一次）。
+
+<details>
+<summary>Windows 可执行文件图标</summary>
+
+Windows 的 `duckweed.exe` 在编译时由 `crates/duckweed-cli/build.rs` 内嵌 `crates/duckweed-cli/assets/duckweed.ico`，资源管理器里显示图标与版本信息；macOS 与 Linux 的裸二进制没有图标槽位。图标源文件是 `docs-public/assets/duckweed-mark.svg` 与同名 1024px PNG，改动图标后运行 `python3 scripts/build_icons.py` 重新生成 `.ico`（需要 macOS 的 `sips`）。
+
+</details>
 
 ## 路线图
 
