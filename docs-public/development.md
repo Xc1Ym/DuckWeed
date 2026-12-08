@@ -13,7 +13,38 @@ bash scripts/check-arch.sh
 ```
 
 CI 在 push 到 `main` 与 PR 时跑上述检查（`.github/workflows/ci.yml`）；
+Windows 任务还会构建 release 版 `duckweed.exe`，并在 Windows 上运行
+`python scripts/verify_windows_resources.py target/release/duckweed.exe`，
+通过系统资源 API 核对图标与版本。
 打 `v<版本号>` 形式的 tag（如 `v0.1.4`）会触发 `release.yml`，生成 GitHub Release 与三平台二进制。
+
+## 图标（仅 Windows）
+
+`crates/duckweed-cli/build.rs` 在编译 Windows 目标时，把 `crates/duckweed-cli/assets/duckweed.ico`
+通过 `embed-resource` 写进 PE 资源，同时写入文件描述与版本号，内容取自 Cargo 注入的
+包版本，资源管理器里可见；目标是其他平台时构建脚本不做任何事。
+
+资源脚本和 `duckweed.ico` 的副本会一起写到 `OUT_DIR`，脚本里只引用 ASCII 文件名。
+这样非 Windows 主机交叉编译 MSVC 目标时，`embed-resource` 从 `OUT_DIR` 启动
+`llvm-rc` 也能找到图标；原生 `rc.exe` 与 Windows GNU 交叉构建则通过 include 目录
+找到同一份副本，含非 ASCII 字符的检出路径也不会进入资源脚本。release 构建要求资源
+嵌入成功；debug 构建使用 `manifest_optional()`，只忽略 `NotAttempted`（例如交叉构建
+找不到资源编译器），编译器实际报错时仍是 `Failed`。原生 MSVC 构建找不到 `rc.exe`
+会返回 `Failed`，所以 debug 构建同样需要可用的资源编译器。
+
+图标的设计源是 `docs-public/assets/duckweed-mark.svg`，同目录的 1024px PNG 是它的渲染稿。
+改动图标后运行 `python3 scripts/build_icons.py` 重新生成 `.ico`（需要 macOS 的 `sips`），
+生成结果随仓库提交，CI 不重新生成。裸 Mach-O/ELF 二进制没有图标槽位，所以 macOS 与
+Linux 的 `target/release/duckweed` 不带图标。
+
+Windows 的资源回归检查由 `scripts/verify_windows_resources.py` 完成，只在 Windows 上
+运行，使用系统资源加载 API 与版本 API，不自行解析 PE，也不自行遍历 `VERSIONINFO`
+结构；只读取仓库中的 `.ico` 作为期望值，不检查无关资源。它确认 exe 的图标组 1 包含
+16、24、32、48、64、128、256 共七种 32 位图标，每个 `RT_ICON` 都与仓库中的 `.ico`
+逐字节一致；版本取自
+`cargo metadata --no-deps --locked --format-version 1`，并核对数值版本与
+`FileVersion`、`ProductVersion` 字符串。也可以在 Windows 上对任意 `duckweed.exe`
+单独运行该脚本。
 
 ## 发版
 
@@ -64,7 +95,12 @@ crates/duckweed-core    MIT   引擎：agent 循环、会话运行时、权限�
 crates/duckweed-cli     MIT   终端前端（二进制 duckweed）：全屏 TUI 与 --plain 行式模式
   └ src/tui                   全屏 TUI
   └ src/markdown              终端 Markdown 渲染
+  └ assets                    Windows 可执行文件图标（duckweed.ico）
+  └ build.rs                  编译时把图标与版本信息写进 Windows exe
 scripts/                       本地 mock 服务与开发辅助
-  └ check-arch.sh              架构护栏脚本（CI 会跑）
+  ├ check-arch.sh              架构护栏脚本（CI 会跑）
+  ├ build_icons.py             由 PNG 生成 Windows 图标（需要 macOS）
+  └ verify_windows_resources.py 校验 Windows exe 图标组与版本（Windows CI 会跑）
 docs-public/                   使用、能力、协议、插件、开发与限制说明
+  └ assets                     图标设计源文件（生成物不在这个目录）
 ```
