@@ -216,16 +216,16 @@ fn status_error(status: u16, body: &str, api_key: &str) -> String {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         })
-        .unwrap_or_else(|| body.chars().take(200).collect());
+        .unwrap_or_else(|| body.to_string());
+    // Redact before truncating: a cut through the key would leave its prefix
+    // in the transcript.
+    let detail: String = redact_secret(&detail, api_key).chars().take(200).collect();
     let hint = match status {
         401 | 403 => "（检查 FOFA_API_KEY 是否有效）",
         429 => "（请求过于频繁或超出配额，稍后再试）",
         _ => "",
     };
-    format!(
-        "FOFA 搜索失败：HTTP {status}{hint} {}",
-        redact_secret(&detail, api_key)
-    )
+    format!("FOFA 搜索失败：HTTP {status}{hint} {detail}")
 }
 
 /// Encode the query as standard base64 (RFC 4648 with `=` padding), which is
@@ -396,6 +396,17 @@ mod tests {
 
         // A short/empty key must not mangle an unrelated message.
         assert_eq!(redact_secret("nothing to hide", ""), "nothing to hide");
+    }
+
+    #[test]
+    fn a_truncated_error_detail_cannot_leak_a_key_prefix() {
+        // Put the key across the 200-character cut: redaction must run first,
+        // otherwise the retained prefix would survive.
+        let body = format!("{}fofa-secret", "x".repeat(195));
+        let status = status_error(500, &body, "fofa-secret");
+        assert!(!status.contains("fofa-"), "{status}");
+        assert!(!status.contains("fofa-secret"), "{status}");
+        assert!(status.contains("***"), "{status}");
     }
 
     #[test]

@@ -493,7 +493,7 @@ TUI 模式默认启用：
 
 ### 网页搜索
 
-`web_search` 支持四家后端，选择顺序：工具参数 `provider` → 环境变量 `DUCKWEED_SEARCH_PROVIDER` → 自动。
+`web_search` 支持四家后端，选择顺序：工具参数 `provider` → 环境变量 `DUCKWEED_SEARCH_PROVIDER` → `config.json` 的 `search.provider` → 自动。
 
 | 服务 | 端点 | 需要的环境变量 | 说明 |
 | --- | --- | --- | --- |

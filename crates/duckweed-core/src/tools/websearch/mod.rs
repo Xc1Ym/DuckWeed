@@ -154,13 +154,17 @@ struct Resolver<'a> {
 
 impl Resolver<'_> {
     /// The key of one provider: environment first, then `config.json`.
+    ///
+    /// The first non-empty environment variable wins, so an exported but empty
+    /// `FOFA_API_KEY` must not hide a valid `FOFA_KEY` (same for Brave's two
+    /// aliases).
     fn key(&self, provider: Provider) -> Option<String> {
         provider
             .key_env()
             .iter()
-            .find_map(|name| (self.env)(name))
+            .filter_map(|name| (self.env)(name))
             .map(|key| key.trim().to_string())
-            .filter(|key| !key.is_empty())
+            .find(|key| !key.is_empty())
             .or_else(|| self.settings.key(provider).map(str::to_string))
     }
 
@@ -608,6 +612,34 @@ mod tests {
             }
             .auto_provider(),
             Provider::DuckDuckGo
+        );
+    }
+
+    #[test]
+    fn an_empty_environment_key_does_not_shadow_the_next_alias() {
+        let stored = settings(None, None, None, None);
+        let env = env_from(&[
+            ("BRAVE_SEARCH_API_KEY", "  "),
+            ("BRAVE_API_KEY", "brave-fallback"),
+            ("FOFA_API_KEY", ""),
+            ("FOFA_KEY", "fofa-fallback"),
+            ("DEEPSEEK_API_KEY", "deepseek-env"),
+        ]);
+        let resolver = Resolver {
+            settings: &stored,
+            env: &env,
+        };
+        assert_eq!(
+            resolver.key(Provider::Brave).as_deref(),
+            Some("brave-fallback")
+        );
+        assert_eq!(
+            resolver.key(Provider::Fofa).as_deref(),
+            Some("fofa-fallback")
+        );
+        assert_eq!(
+            resolver.key(Provider::DeepSeek).as_deref(),
+            Some("deepseek-env")
         );
     }
 
