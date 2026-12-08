@@ -44,9 +44,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ steps.tag.outputs.tag }}" \
-            --verify-tag --generate-notes \
-            --title "${{ steps.tag.outputs.tag }}"
+          tag="${{ steps.tag.outputs.tag }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # A previous run created the release but a build failed; keep the
+            # release and let the build jobs re-upload their assets.
+            echo "release $tag already exists"
+          else
+            gh release create "$tag" \
+              --verify-tag --generate-notes \
+              --title "$tag"
+          fi
 
   build:
     name: Build ${{ matrix.asset }}

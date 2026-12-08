@@ -101,6 +101,7 @@ jobs:
         run: bash scripts/release-train.sh bump "${{ steps.plan.outputs.next_version }}"
 
       - name: Commit, tag and push
+        id: push
         if: steps.decide.outputs.release == 'true' && inputs.dry_run != true
         env:
           TAG: v${{ steps.plan.outputs.next_version }}
@@ -116,6 +117,7 @@ jobs:
           # Push the commit and the tag together: either both land or neither
           # does, so main never advertises a version that has no tag.
           if git push --atomic origin "HEAD:main" "refs/tags/$TAG"; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
             echo "- Released $TAG (previous tag $LAST_TAG)." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -123,6 +125,7 @@ jobs:
           # its own CI run, so leave the release to it.
           git fetch --tags --force origin
           if [ "$(git rev-parse origin/main)" != "$TARGET_SHA" ]; then
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
             echo "main moved while releasing, leaving this release to the next CI run"
             exit 0
           fi
@@ -130,9 +133,9 @@ jobs:
 
       # GITHUB_TOKEN pushes do not trigger workflows, so the tag pushed above
       # does not start release.yml; workflow_dispatch is the documented
-      # exception to that rule.
+      # exception to that rule. Only dispatch once the tag actually landed.
       - name: Trigger the release workflow
-        if: steps.decide.outputs.release == 'true' && inputs.dry_run != true
+        if: steps.push.outputs.pushed == 'true' && inputs.dry_run != true
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ steps.plan.outputs.next_version }}

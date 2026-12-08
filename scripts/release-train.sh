@@ -9,9 +9,11 @@
 #   bash scripts/release-train.sh plan        # merges, current version, next version
 #   bash scripts/release-train.sh bump 0.1.6  # apply the bump (writes the tree)
 #
-# The counting rule is merge commits, which is what merging a pull request
-# creates on `main`. Squash and rebase merges do not create one, so the count
-# would stall if the repository switched merge strategy.
+# The counting rule is first-parent merge commits, which is what merging a pull
+# request creates on `main`: a pull request branch that merged main into itself
+# adds a merge commit to the graph but must not inflate the count. Squash and
+# rebase merges create no merge commit, so the count would stall if the
+# repository switched merge strategy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -57,7 +59,7 @@ cmd_plan() {
     if git rev-parse -q --verify "refs/tags/v$next" >/dev/null; then
         die "tag v$next already exists"
     fi
-    merges="$(git rev-list --count --merges "$tag..$ref")"
+    merges="$(git rev-list --count --first-parent --merges "$tag..$ref")"
     printf 'merges=%s\nlast_tag=%s\ncurrent_version=%s\nnext_version=%s\n' \
         "$merges" "$tag" "$current" "$next"
 }

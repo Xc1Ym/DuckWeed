@@ -38,6 +38,10 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/check-arch.sh
 
+      - name: Release train tests
+        if: runner.os == 'Linux'
+        run: bash scripts/test-release-train.sh
+
       - name: Tests
         run: cargo test --all --locked
 
