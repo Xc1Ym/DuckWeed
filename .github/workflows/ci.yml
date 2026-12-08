@@ -11,7 +11,7 @@ env:
 
 jobs:
   check:
-    name: fmt + clippy + test (${{ matrix.os }})
+    name: checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -26,7 +26,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # Formatting is target-independent, so one platform is enough.
       - name: Check formatting
+        if: runner.os == 'Linux'
         run: cargo fmt --all --check
 
       - name: Clippy
@@ -39,22 +41,25 @@ jobs:
       - name: Tests
         run: cargo test --all --locked
 
-  # Windows is a supported target (the `pwsh` tool only exists there), so the
-  # code must at least compile there. Tests keep running on Linux and macOS:
-  # the tool tests spawn bash, which a bare Windows runner does not guarantee.
+  # The `pwsh` tool and the Windows process-control code exist only under
+  # `cfg(windows)`, so no other job type-checks or lints them. Lint them here
+  # exactly like the other platforms; tests stay on Linux and macOS because the
+  # tool tests spawn bash, which a bare Windows runner does not guarantee.
   # The release build is inspected too, because that is the PE file users
   # download and its resources are not covered by a compile check.
-  windows-compile:
-    name: compile (windows-latest)
+  windows-checks:
+    name: checks (windows-latest)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
-      - name: Check all targets
-        run: cargo check --all-targets --locked
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Build release binary
         run: cargo build --release --locked

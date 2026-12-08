@@ -19,6 +19,7 @@
 //!   that clearly instead of pretending to work; background commands do work.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
