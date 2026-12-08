@@ -339,46 +339,93 @@ impl App {
         }
         let target = column.saturating_sub(rect.x + 3) as usize;
         if let Some(setup) = self.setup.as_mut() {
-            match setup.step {
-                SetupStep::BaseUrl => set_input_cursor(&mut setup.base_url, target, false),
-                SetupStep::ApiKey => set_input_cursor(&mut setup.api_key, target, true),
-                SetupStep::ManualModel => set_input_cursor(&mut setup.manual_model, target, false),
-                _ => {}
+            // Keys are * shown in the API key field, so the cursor follows the
+            // character count there instead of the display width.
+            let masked = setup.step == SetupStep::ApiKey;
+            if let Some(input) = setup.active_input() {
+                set_input_cursor(input, target, masked);
             }
         } else {
-            set_input_cursor(&mut self.input, target, false);
+            // A secret prompt echoes bullets, so the cursor follows the
+            // character count there instead of the display width.
+            let masked = self.pending_input_is_secret();
+            set_input_cursor(&mut self.input, target, masked);
         }
     }
 
     /// Bracketed paste: insert the whole block instead of submitting line by
     /// line, so one paste becomes one message.
+    ///
+    /// The block goes wherever a typed character would go, so a panel that is
+    /// asking for a value accepts it while a panel that is waiting for a choice
+    /// does not.
     pub(super) fn on_paste(&mut self, text: String) {
         const MAX_PASTE_CHARS: usize = 100_000;
         if text.is_empty() {
             return;
         }
-        // Modal panels own the keyboard; pasting there would be surprising.
-        if self.setup.is_some()
-            || self.pending_approval.is_some()
-            || self.plan_offer.is_some()
-            || self.skill_panel.is_some()
-            || self.mcp_panel.is_some()
-            || self.subagent_panel.is_some()
-            || self.trust_prompt.is_some()
-        {
-            self.flash("当前面板不接受粘贴".to_string());
-            return;
-        }
         let clipped: String = text.chars().take(MAX_PASTE_CHARS).collect();
         let truncated = clipped.chars().count() < text.chars().count();
-        self.input.insert_paste(&clipped);
-        if self.subagent_view.is_some() {
-            self.flash("已粘贴（Enter 排队发送给子代理）".to_string());
-        } else if truncated {
+        let Some(hint) = self.accept_paste(&clipped) else {
+            self.flash("当前面板不接受粘贴".to_string());
+            return;
+        };
+        if truncated {
             self.flash("已粘贴（超长内容已截断）".to_string());
         } else {
-            self.flash("已粘贴，Enter 发送".to_string());
+            self.flash(hint.to_string());
         }
+    }
+
+    /// Insert a pasted block into the buffer that owns typed text right now.
+    ///
+    /// The precedence mirrors [`Self::on_key`]: the trust gate, the open view or
+    /// panel and then the setup wizard each claim the keyboard before the chat
+    /// box does. A list that opened the input box for a value keeps owning it
+    /// (that is how a panel collects an API key, a path or an MCP server), so
+    /// only a panel waiting for a choice can refuse the block. Returns the
+    /// notice to show, or `None` when paste must be refused.
+    fn accept_paste(&mut self, text: &str) -> Option<&'static str> {
+        if self.trust_prompt.is_some() && self.setup.is_none() {
+            return None;
+        }
+        if self.pending_input.is_some() {
+            self.input.insert_paste(text);
+            self.command_index = 0;
+            return Some("已粘贴（Enter 保存）");
+        }
+        if self.subagent_view.is_some() {
+            self.input.insert_paste(text);
+            self.command_index = 0;
+            return Some("已粘贴（Enter 排队发送给子代理）");
+        }
+        if self.subagent_panel.is_some() {
+            if !self.subagent_reply {
+                return None;
+            }
+            self.input.insert_paste(text);
+            self.command_index = 0;
+            return Some("已粘贴（Enter 发送给子代理）");
+        }
+        if self.pending_approval.is_some()
+            || self.plan_offer.is_some()
+            || self.action_panel.is_some()
+            || self.skill_panel.is_some()
+            || self.mcp_panel.is_some()
+            || self.cost_open
+            || self.resume_index.is_some()
+            || self.think_index.is_some()
+        {
+            return None;
+        }
+        if let Some(setup) = self.setup.as_mut() {
+            let input = setup.active_input()?;
+            input.insert_paste(text);
+            return Some("已粘贴（Enter 继续）");
+        }
+        self.input.insert_paste(text);
+        self.command_index = 0;
+        Some("已粘贴，Enter 发送")
     }
 
     pub(super) fn on_key(&mut self, key: KeyEvent, tx: &mpsc::Sender<AppMsg>) -> Result<()> {
@@ -993,7 +1040,7 @@ impl App {
                     };
                     return;
                 }
-                self.edit_secret_input(key);
+                self.edit_setup_input(key);
                 if key.code == KeyCode::Enter {
                     let ready = {
                         let setup = self.setup.as_mut().expect("setup");
@@ -1080,7 +1127,7 @@ impl App {
                     };
                     return;
                 }
-                self.edit_manual_input(key);
+                self.edit_setup_input(key);
                 if key.code == KeyCode::Enter {
                     let value = self
                         .setup

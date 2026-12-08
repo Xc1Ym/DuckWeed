@@ -202,6 +202,22 @@ pub(super) fn companies_for(format: ApiFormat) -> Vec<usize> {
         .collect()
 }
 
+impl SetupState {
+    /// The text field the current step edits, if this step has one.
+    ///
+    /// Typing, click-to-place-cursor and paste all resolve the field here, so a
+    /// new input step cannot make one of them disagree about which buffer is
+    /// behind the cursor. Steps that only pick rows have no field.
+    pub(super) fn active_input(&mut self) -> Option<&mut InputState> {
+        match self.step {
+            SetupStep::BaseUrl => Some(&mut self.base_url),
+            SetupStep::ApiKey => Some(&mut self.api_key),
+            SetupStep::ManualModel => Some(&mut self.manual_model),
+            _ => None,
+        }
+    }
+}
+
 impl App {
     /// Ask for a trust decision once, or explain a remembered one.
     pub(super) fn announce_extension_state(&mut self) {
@@ -390,21 +406,9 @@ impl App {
         let Some(setup) = self.setup.as_mut() else {
             return;
         };
-        edit_input(&mut setup.base_url, key);
-    }
-
-    pub(super) fn edit_secret_input(&mut self, key: KeyEvent) {
-        let Some(setup) = self.setup.as_mut() else {
-            return;
-        };
-        edit_input(&mut setup.api_key, key);
-    }
-
-    pub(super) fn edit_manual_input(&mut self, key: KeyEvent) {
-        let Some(setup) = self.setup.as_mut() else {
-            return;
-        };
-        edit_input(&mut setup.manual_model, key);
+        if let Some(input) = setup.active_input() {
+            edit_input(input, key);
+        }
     }
 
     pub(super) fn open_model_picker(&mut self, tx: &mpsc::Sender<AppMsg>) {

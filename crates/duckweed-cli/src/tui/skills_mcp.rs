@@ -150,12 +150,50 @@ pub(super) fn parse_mcp_add_json(tokens: &[String]) -> Result<(McpScope, String,
     let (Some(name), Some(raw)) = (positional.first(), positional.get(1)) else {
         return Err("用法：/mcp add-json [--project] <名字> '<JSON>'".to_string());
     };
+    Ok((scope, (*name).clone(), mcp_entry(raw)?))
+}
+
+/// Parse the `/mcp` panel's add prompt: `<名字> <URL>` or `<名字> <JSON>`.
+///
+/// A JSON entry arrives by paste as often as by typing, and a pasted object is
+/// usually pretty-printed. [`tokenize`] splits on whitespace, so the document is
+/// taken from its first `{` to the last `}` instead; only the words before it
+/// are tokenized. A snippet copied out of an `mcpServers` block reads
+/// `"名字": {`, so the name loses that trailing colon, and a trailing comma
+/// after the object is dropped the way extra tokens used to be.
+pub(super) fn parse_mcp_add_spec(spec: &str) -> Result<(McpScope, String, Value), String> {
+    let Some(start) = spec.find('{') else {
+        return parse_mcp_add(&tokenize(spec));
+    };
+    let mut scope = McpScope::User;
+    let mut name: Option<String> = None;
+    for token in tokenize(&spec[..start]) {
+        match token.as_str() {
+            "--project" | "-p" | "--global" | "-g" => {
+                scope =
+                    McpScope::parse(&token).ok_or_else(|| format!("未知的作用域参数：{token}"))?;
+            }
+            other if name.is_none() => name = Some(other.trim_end_matches(':').to_string()),
+            _ => {}
+        }
+    }
+    let name = name.ok_or_else(|| "缺少服务器名：<名字> <JSON>".to_string())?;
+    let document = &spec[start..];
+    let end = document.rfind('}').map(|index| index + 1).unwrap_or(0);
+    if end == 0 {
+        return Err("JSON 不完整：缺少结尾的 }".to_string());
+    }
+    Ok((scope, name, mcp_entry(&document[..end])?))
+}
+
+/// Parse and check one `mcpServers` entry.
+fn mcp_entry(raw: &str) -> Result<Value, String> {
     let entry: Value =
         serde_json::from_str(raw).map_err(|error| format!("JSON 解析失败：{error}"))?;
     if !entry.is_object() {
         return Err("JSON 必须是一个对象（mcpServers 里的那一条）".to_string());
     }
-    Ok((scope, (*name).clone(), entry))
+    Ok(entry)
 }
 
 pub(super) fn pairs_to_object(pairs: &[(String, String)]) -> Value {
@@ -693,16 +731,11 @@ impl App {
         });
     }
 
-    /// Add an MCP server from one line: `<名字> <JSON 对象>` or
-    /// `<名字> <URL>`; `--project` selects the project scope.
+    /// Add an MCP server from one entered value: `<名字> <JSON 对象>` or
+    /// `<名字> <URL>`; `--project` selects the project scope. The value is
+    /// usually pasted, so a formatted JSON block is accepted as-is.
     pub(super) fn add_mcp_server_from(&mut self, spec: &str, tx: &mpsc::Sender<AppMsg>) {
-        let tokens = tokenize(spec);
-        let parsed = if spec.contains('{') {
-            parse_mcp_add_json(&tokens)
-        } else {
-            parse_mcp_add(&tokens)
-        };
-        match parsed {
+        match parse_mcp_add_spec(spec) {
             Ok((scope, name, entry)) => {
                 let services = self.services().clone();
                 self.spawn_mcp(tx, async move {
