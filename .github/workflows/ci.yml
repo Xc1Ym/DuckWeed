@@ -42,6 +42,8 @@ jobs:
   # Windows is a supported target (the `pwsh` tool only exists there), so the
   # code must at least compile there. Tests keep running on Linux and macOS:
   # the tool tests spawn bash, which a bare Windows runner does not guarantee.
+  # The release build is inspected too, because that is the PE file users
+  # download and its resources are not covered by a compile check.
   windows-compile:
     name: compile (windows-latest)
     runs-on: windows-latest
@@ -53,3 +55,9 @@ jobs:
 
       - name: Check all targets
         run: cargo check --all-targets --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Verify PE icon and version resources
+        run: python scripts/verify_windows_resources.py target/release/duckweed.exe
