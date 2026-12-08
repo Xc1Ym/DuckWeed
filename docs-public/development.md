@@ -15,6 +15,17 @@ bash scripts/check-arch.sh
 CI 在 push 到 `main` 与 PR 时跑上述检查（`.github/workflows/ci.yml`）；
 打 `v<版本号>` 形式的 tag（如 `v0.1.4`）会触发 `release.yml`，生成 GitHub Release 与三平台二进制。
 
+## 图标（仅 Windows）
+
+`crates/duckweed-cli/build.rs` 在编译 Windows 目标时，把 `crates/duckweed-cli/assets/duckweed.ico`
+通过 `embed-resource` 写进 PE 资源，同时写入由 `Cargo.toml` 版本生成的文件描述与版本号，
+资源管理器里可见；目标是其他平台时构建脚本不做任何事。
+
+图标的设计源是 `docs-public/assets/duckweed-mark.svg`，同目录的 1024px PNG 是它的渲染稿。
+改动图标后运行 `python3 scripts/build_icons.py` 重新生成 `.ico`（需要 macOS 的 `sips`），
+生成结果随仓库提交，CI 不重新生成。裸 Mach-O/ELF 二进制没有图标槽位，所以 macOS 与
+Linux 的 `target/release/duckweed` 不带图标。
+
 ## 发版
 
 发版只改 `Cargo.toml` 的 `workspace.package.version`：`duckweed --version` 与启动画面
@@ -64,7 +75,11 @@ crates/duckweed-core    MIT   引擎：agent 循环、会话运行时、权限�
 crates/duckweed-cli     MIT   终端前端（二进制 duckweed）：全屏 TUI 与 --plain 行式模式
   └ src/tui                   全屏 TUI
   └ src/markdown              终端 Markdown 渲染
+  └ assets                    Windows 可执行文件图标（duckweed.ico）
+  └ build.rs                  编译时把图标与版本信息写进 Windows exe
 scripts/                       本地 mock 服务与开发辅助
-  └ check-arch.sh              架构护栏脚本（CI 会跑）
+  ├ check-arch.sh              架构护栏脚本（CI 会跑）
+  └ build_icons.py             由 PNG 生成 Windows 图标（需要 macOS）
 docs-public/                   使用、能力、协议、插件、开发与限制说明
+  └ assets                     图标设计源文件（生成物不在这个目录）
 ```
