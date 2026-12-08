@@ -24,6 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # A workflow_dispatch names the tag to (re)build; a tag push is the
+          # tag itself.
+          ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Check tag against workspace version
@@ -41,9 +44,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ steps.tag.outputs.tag }}" \
-            --verify-tag --generate-notes \
-            --title "${{ steps.tag.outputs.tag }}"
+          tag="${{ steps.tag.outputs.tag }}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # A previous run created the release but a build failed; keep the
+            # release and let the build jobs re-upload their assets.
+            echo "release $tag already exists"
+          else
+            gh release create "$tag" \
+              --verify-tag --generate-notes \
+              --title "$tag"
+          fi
 
   build:
     name: Build ${{ matrix.asset }}
@@ -62,6 +72,9 @@ jobs:
             asset: duckweed-windows
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Build the tagged commit, also when a dispatch started the run.
+          ref: ${{ needs.release.outputs.tag }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

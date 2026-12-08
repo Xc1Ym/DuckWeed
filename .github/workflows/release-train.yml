@@ -1,0 +1,147 @@
+name: Release train
+
+# Cut a patch release every MERGE_THRESHOLD pull request merges: once the CI run
+# of a commit on main succeeds, bump the workspace version, push the release
+# commit and its v<version> tag atomically, then trigger release.yml for the
+# binaries. The tag must match the workspace version, so the bump cannot be
+# skipped.
+#
+# The push uses GITHUB_TOKEN, so it starts neither CI nor this workflow again.
+# The release.yml dispatch is the documented exception to that rule.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print the merge count and next version; change nothing
+        type: boolean
+        default: false
+      force:
+        description: Release even when the merge count is below the threshold
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # push the release commit and the tag
+  actions: write # dispatch release.yml
+
+env:
+  CARGO_TERM_COLOR: always
+  # Release every this many merges. Change this number to change the cadence.
+  MERGE_THRESHOLD: "10"
+
+concurrency:
+  group: release-train
+  cancel-in-progress: false
+
+jobs:
+  train:
+    name: Release train
+    runs-on: ubuntu-latest
+    # Releases only run for a successful CI run of a push to main; a manual
+    # dispatch is always allowed.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Release exactly the commit the triggering CI run verified. When main
+      # moved on while CI was running, leave the release to the CI run of the
+      # newer commit instead of pushing over it.
+      - name: Resolve the commit to release
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          VERIFIED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          git fetch --tags --force origin
+          tip="$(git rev-parse origin/main)"
+          if [ "$EVENT_NAME" = "workflow_run" ] && [ "$tip" != "$VERIFIED_SHA" ]; then
+            echo "main moved past $VERIFIED_SHA, leaving this release to the next CI run"
+            echo "defer=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git checkout --detach "$tip"
+          echo "defer=false" >> "$GITHUB_OUTPUT"
+          echo "sha=$tip" >> "$GITHUB_OUTPUT"
+
+      - name: Plan the release
+        if: steps.target.outputs.defer != 'true'
+        id: plan
+        run: bash scripts/release-train.sh plan >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether to release
+        if: steps.target.outputs.defer != 'true'
+        id: decide
+        env:
+          MERGES: ${{ steps.plan.outputs.merges }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ "$FORCE" = "true" ] || [ "$MERGES" -ge "$MERGE_THRESHOLD" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo "### Release train"
+            echo ""
+            echo "- Merges since ${{ steps.plan.outputs.last_tag }}: $MERGES (threshold: $MERGE_THRESHOLD)"
+            echo "- Next version: v${{ steps.plan.outputs.next_version }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bump the workspace version
+        if: steps.decide.outputs.release == 'true' && inputs.dry_run != true
+        run: bash scripts/release-train.sh bump "${{ steps.plan.outputs.next_version }}"
+
+      - name: Commit, tag and push
+        id: push
+        if: steps.decide.outputs.release == 'true' && inputs.dry_run != true
+        env:
+          TAG: v${{ steps.plan.outputs.next_version }}
+          LAST_TAG: ${{ steps.plan.outputs.last_tag }}
+          TARGET_SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock docs-public/development.md docs-public/usage.md
+          git commit -m "chore: release $TAG" \
+            -m "Bump the workspace version and refresh Cargo.lock. The tag must be $TAG: release.yml refuses a mismatch."
+          git tag -a "$TAG" -m "$TAG"
+          # Push the commit and the tag together: either both land or neither
+          # does, so main never advertises a version that has no tag.
+          if git push --atomic origin "HEAD:main" "refs/tags/$TAG"; then
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+            echo "- Released $TAG (previous tag $LAST_TAG)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A merge that landed during the bump rejects the push. That merge has
+          # its own CI run, so leave the release to it.
+          git fetch --tags --force origin
+          if [ "$(git rev-parse origin/main)" != "$TARGET_SHA" ]; then
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            echo "main moved while releasing, leaving this release to the next CI run"
+            exit 0
+          fi
+          exit 1
+
+      # GITHUB_TOKEN pushes do not trigger workflows, so the tag pushed above
+      # does not start release.yml; workflow_dispatch is the documented
+      # exception to that rule. Only dispatch once the tag actually landed.
+      - name: Trigger the release workflow
+        if: steps.push.outputs.pushed == 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.plan.outputs.next_version }}
+        run: gh workflow run release.yml --ref main -f "tag=$TAG"
+
+      - name: Report a dry run
+        if: steps.decide.outputs.release == 'true' && inputs.dry_run == true
+        run: |
+          echo "dry run: would release v${{ steps.plan.outputs.next_version }}"
