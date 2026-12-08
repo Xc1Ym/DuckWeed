@@ -41,7 +41,7 @@ jobs:
       - name: Tests
         run: cargo test --all --locked
 
-  # Windows-only modules (`pwsh`, PTY and process control) exist only under
+  # The `pwsh` tool and the Windows process-control code exist only under
   # `cfg(windows)`, so no other job type-checks or lints them. Lint them here
   # exactly like the other platforms; tests stay on Linux and macOS because the
   # tool tests spawn bash, which a bare Windows runner does not guarantee.
