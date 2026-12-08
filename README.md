@@ -93,18 +93,33 @@ python3 scripts/mock_sse_server.py &
 ## 架构
 
 ```mermaid
-flowchart TD
-    llm["harness-llm"]
-    core["duckweed-core"]
-    cli["duckweed-cli"]
+flowchart LR
+    subgraph frontends["前端"]
+        direction TB
+        cli["duckweed-cli"]
+        web["duckweed-web<br/>（规划中）"]
+    end
 
-    llm --> core --> cli
+    subgraph core["duckweed-core"]
+        app["app"]
+        agent["agent"]
+        session["session"]
+        tools["tools"]
+        ext["技能 · Hooks · 插件 · 记忆 · MCP"]
+    end
+
+    llm["harness-llm"]
+
+    frontends --> core
+    core --> llm
 
     classDef crate fill:#F2FAF1,stroke:#63BD55,stroke-width:1.5px,color:#1f2328
-    class llm,core,cli crate
+    classDef planned fill:#FFFFFF,stroke:#9AA7B4,stroke-width:1.5px,stroke-dasharray:4 3,color:#59636e
+    class cli,core,llm crate
+    class web planned
 ```
 
-依赖方向单向（`duckweed-cli` → `duckweed-core` → `harness-llm`），业务规则与状态都在引擎里。
+依赖方向单向：`duckweed-cli` / `duckweed-web` → `duckweed-core` → `harness-llm`，业务规则与状态都在引擎里。
 
 ## 开发与验证
 
