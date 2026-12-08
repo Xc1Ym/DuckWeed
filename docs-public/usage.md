@@ -4,7 +4,7 @@
 
 ## 启动与首次配置
 
-在真实终端里直接运行即进入全屏界面（Pi 风格）。启动画面（logo + 欢迎提示）就是对话的开头：发送消息后它保留在上方，回答和工具调用在下方继续追加，不会清屏重来。logo 里「浮萍」后面是当前版本（`v0.1.4`），与 `duckweed --version` 输出的版本号相同，都取自 `Cargo.toml`。要继续之前的对话用 `/resume`：
+在真实终端里直接运行即进入全屏界面（Pi 风格）。启动画面（logo + 欢迎提示）就是对话的开头：发送消息后它保留在上方，回答和工具调用在下方继续追加，不会清屏重来。logo 里「浮萍」后面是当前版本（`v0.1.5`），与 `duckweed --version` 输出的版本号相同，都取自 `Cargo.toml`。要继续之前的对话用 `/resume`：
 
 ```bash
 ./target/release/duckweed --provider openai-chat --base-url https://api.openai.com/v1 \
