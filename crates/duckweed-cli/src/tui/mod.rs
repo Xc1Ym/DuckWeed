@@ -72,7 +72,7 @@ use self::panels::{duckweed_logo, duckweed_version, red_gradient, RED_RAMP};
 #[cfg(test)]
 use self::setup::{companies_for, PRESETS};
 #[cfg(test)]
-use self::skills_mcp::{parse_mcp_add, parse_mcp_add_json, tokenize};
+use self::skills_mcp::{parse_mcp_add, parse_mcp_add_json, parse_mcp_add_spec, tokenize};
 
 const PROTOCOLS: [ApiFormat; 3] = [
     ApiFormat::OpenAiChat,

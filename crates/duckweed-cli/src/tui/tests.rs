@@ -81,6 +81,14 @@ fn draw_rows(app: &mut App, width: u16, height: u16) -> Vec<String> {
         .collect()
 }
 
+/// The transient notice as plain text (empty when none is showing).
+fn notice_text(app: &App) -> String {
+    app.notice
+        .as_ref()
+        .map(|notice| notice.text.clone())
+        .unwrap_or_default()
+}
+
 #[test]
 fn search_panel_cycles_the_provider_and_collects_keys() {
     let (tx, _rx) = mpsc::channel(8);
@@ -206,6 +214,128 @@ fn the_search_panel_renders_inside_its_box() {
     assert!(text.contains("网页搜索"), "{text}");
     assert!(text.contains("DeepSeek"), "{text}");
     assert!(text.contains("试搜一次"), "{text}");
+}
+
+#[test]
+fn paste_reaches_the_input_box_a_panel_asked_for() {
+    let (tx, _rx) = mpsc::channel::<AppMsg>(8);
+    let mut app = tool_test_app();
+    set_mcp(&mut app, mcp_hub_with_project_server());
+    app.handle_command("/mcp", &tx);
+    assert_eq!(app.mcp_panel, Some(0));
+
+    // A list that waits for a choice owns the keyboard: no text lands.
+    app.on_paste("demo https://example.com/mcp".to_string());
+    assert_eq!(app.input.text(), "");
+    assert!(
+        notice_text(&app).contains("不接受粘贴"),
+        "{}",
+        notice_text(&app)
+    );
+
+    // `a` opens the same box a typed character would reach.
+    app.on_key(key(KeyCode::Char('a')), &tx).expect("a");
+    assert!(app.pending_input.is_some());
+    app.on_paste("demo https://example.com/mcp\n".to_string());
+    assert_eq!(app.input.text(), "demo https://example.com/mcp");
+    assert!(
+        notice_text(&app).contains("Enter 保存"),
+        "{}",
+        notice_text(&app)
+    );
+
+    // Esc cancels the value and leaves the list on screen.
+    app.on_key(key(KeyCode::Esc), &tx).expect("esc");
+    assert!(app.pending_input.is_none());
+    assert_eq!(app.input.text(), "");
+    assert_eq!(app.mcp_panel, Some(0));
+}
+
+#[test]
+fn paste_reaches_the_setup_text_steps() {
+    let (tx, _rx) = mpsc::channel::<AppMsg>(8);
+    let mut app = App::new(partial_empty()).expect("app");
+
+    // The first screen only picks a protocol: there is no text field yet.
+    app.on_paste("https://example.com".to_string());
+    assert!(app.setup.as_ref().expect("setup").base_url.is_empty());
+    assert!(
+        notice_text(&app).contains("不接受粘贴"),
+        "{}",
+        notice_text(&app)
+    );
+
+    // Base URL and API key take the block like typed characters do.
+    goto_custom_base_url(&mut app, &tx);
+    app.on_paste("https://example.com/v1\n".to_string());
+    let setup = app.setup.as_ref().expect("setup");
+    assert_eq!(setup.base_url.text(), "https://example.com/v1");
+    assert!(
+        notice_text(&app).contains("Enter 继续"),
+        "{}",
+        notice_text(&app)
+    );
+
+    app.on_key(key(KeyCode::Enter), &tx).expect("base url");
+    assert_eq!(app.setup.as_ref().expect("setup").step, SetupStep::ApiKey);
+    app.on_paste("sk-pasted-key".to_string());
+    assert_eq!(
+        app.setup.as_ref().expect("setup").api_key.text(),
+        "sk-pasted-key"
+    );
+}
+
+#[test]
+fn paste_reaches_the_subagent_reply_draft() {
+    let (tx, _rx) = mpsc::channel::<AppMsg>(8);
+    let mut app = tool_test_app();
+    let (message, _child_rx) = started_msg("1-1", "recon");
+    feed(&mut app, message);
+    app.subagent_panel = Some(0);
+
+    // Navigation only: the panel is not the input box.
+    app.on_paste("先看 10.0.0.0/8".to_string());
+    assert_eq!(app.input.text(), "");
+    assert!(
+        notice_text(&app).contains("不接受粘贴"),
+        "{}",
+        notice_text(&app)
+    );
+
+    // `r` composes a reply in the same box that typing uses.
+    app.on_key(key(KeyCode::Char('r')), &tx).expect("reply");
+    assert!(app.subagent_reply);
+    app.on_paste("先看 10.0.0.0/8".to_string());
+    assert_eq!(app.input.text(), "先看 10.0.0.0/8");
+}
+
+#[tokio::test]
+async fn a_pasted_json_block_is_added_from_the_mcp_panel() {
+    let (tx, mut rx) = mpsc::channel::<AppMsg>(8);
+    let mut app = tool_test_app();
+    set_mcp(&mut app, mcp_hub_with_project_server());
+    app.handle_command("/mcp", &tx);
+    app.on_key(key(KeyCode::Char('a')), &tx).expect("a");
+
+    // The block is pasted as-is: formatted JSON plus the `"名字": {` prefix a
+    // copied `mcpServers` entry usually carries. The server points at a closed
+    // local port, so the add finishes without touching the network.
+    app.on_paste(
+        "\"local\": {\n  \"type\": \"http\",\n  \"url\": \"http://127.0.0.1:1/mcp\"\n},\n"
+            .to_string(),
+    );
+    app.on_key(key(KeyCode::Enter), &tx).expect("save");
+    assert!(app.pending_input.is_none());
+
+    let message = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+        .await
+        .expect("the add must report back")
+        .expect("a message");
+    let message = match message {
+        AppMsg::Mcp(McpEvent::Message(message)) => message,
+        _ => panic!("the add must report an MCP message"),
+    };
+    assert!(message.contains("local"), "{message}");
 }
 
 #[tokio::test]
@@ -2375,6 +2505,41 @@ fn parses_add_json() {
     assert_eq!(parsed.2["command"], "server");
 
     assert!(parse_mcp_add_json(&tokenize("/mcp add-json demo not-json")[2..]).is_err());
+}
+
+#[test]
+fn parses_a_pasted_mcp_add_spec() {
+    // A pasted entry keeps its newlines and indentation.
+    let pasted =
+        "playwright {\n  \"command\": \"npx\",\n  \"args\": [\"@playwright/mcp@latest\"]\n}";
+    let (scope, name, entry) = parse_mcp_add_spec(pasted).expect("pasted json");
+    assert_eq!(scope, McpScope::User);
+    assert_eq!(name, "playwright");
+    assert_eq!(entry["command"], "npx");
+    assert_eq!(entry["args"][0], "@playwright/mcp@latest");
+
+    // A single-line object with spaces after the colons parses the same way.
+    let (_, name, entry) =
+        parse_mcp_add_spec("demo {\"url\": \"https://example.com/mcp\"}").expect("one line");
+    assert_eq!(name, "demo");
+    assert_eq!(entry["url"], "https://example.com/mcp");
+
+    // Copied from an `mcpServers` block: `"名字": { … },` — the colon is not
+    // part of the name and the trailing comma is not part of the object.
+    let (_, name, entry) =
+        parse_mcp_add_spec("\"snippet\": {\"command\": \"server\"},").expect("snippet");
+    assert_eq!(name, "snippet");
+    assert_eq!(entry["command"], "server");
+
+    // The URL form still goes through the same entry point.
+    let (scope, name, entry) =
+        parse_mcp_add_spec("--project demo https://example.com/mcp").expect("url");
+    assert_eq!(scope, McpScope::Project);
+    assert_eq!(name, "demo");
+    assert_eq!(entry["url"], "https://example.com/mcp");
+
+    // A broken document is reported instead of stored.
+    assert!(parse_mcp_add_spec("demo {\"command\": ").is_err());
 }
 
 #[test]
