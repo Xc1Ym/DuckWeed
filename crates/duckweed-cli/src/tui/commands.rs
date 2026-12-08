@@ -478,13 +478,13 @@ impl App {
             Some("provider") => {
                 let Some(name) = rest.first() else {
                     self.flash(
-                        "用法：/search provider <auto|deepseek|brave|duckduckgo>".to_string(),
+                        "用法：/search provider <auto|deepseek|brave|duckduckgo|fofa>".to_string(),
                     );
                     return;
                 };
                 let Some(canonical) = websearch::canonical_provider(name) else {
                     self.flash(format!(
-                        "未知搜索服务：{name}（可选 auto/deepseek/brave/duckduckgo）"
+                        "未知搜索服务：{name}（可选 auto/deepseek/brave/duckduckgo/fofa）"
                     ));
                     return;
                 };
@@ -495,20 +495,21 @@ impl App {
             Some("key") => {
                 let Some(target) = rest.first() else {
                     self.flash(
-                        "用法：/search key <deepseek|brave> <API Key>  或  /search key remove <服务>"
+                        "用法：/search key <deepseek|brave|fofa> <API Key>  或  /search key remove <服务>"
                             .to_string(),
                     );
                     return;
                 };
                 if target == "remove" {
                     let Some(name) = rest.get(1) else {
-                        self.flash("用法：/search key remove <deepseek|brave>".to_string());
+                        self.flash("用法：/search key remove <deepseek|brave|fofa>".to_string());
                         return;
                     };
                     let service = name.to_ascii_lowercase();
                     self.update_search(|settings| match service.as_str() {
                         "deepseek" => settings.deepseek_api_key = None,
                         "brave" => settings.brave_api_key = None,
+                        "fofa" => settings.fofa_api_key = None,
                         _ => {}
                     });
                     self.push_system(format!("已从配置中删除 {service} 的搜索 Key"));
@@ -521,7 +522,7 @@ impl App {
                     .filter(|key| !key.is_empty())
                 else {
                     self.flash(
-                        "用法：/search key <deepseek|brave> <API Key>（Key 会写入 config.json）"
+                        "用法：/search key <deepseek|brave|fofa> <API Key>（Key 会写入 config.json）"
                             .to_string(),
                     );
                     return;
@@ -538,8 +539,15 @@ impl App {
                             settings.brave_api_key = Some(key);
                         });
                     }
+                    "fofa" => {
+                        self.update_search(|settings| {
+                            settings.fofa_api_key = Some(key);
+                        });
+                    }
                     other => {
-                        self.flash(format!("未知搜索服务：{other}（可用 deepseek / brave）"));
+                        self.flash(format!(
+                            "未知搜索服务：{other}（可用 deepseek / brave / fofa）"
+                        ));
                     }
                 }
             }
@@ -562,12 +570,12 @@ impl App {
             }
             Some("test") => {
                 let query = rest.join(" ");
+                let settings = self.services().search.get();
                 let query = if query.trim().is_empty() {
-                    "duckweed 红队".to_string()
+                    websearch::sample_query(&settings).to_string()
                 } else {
                     query
                 };
-                let settings = self.services().search.get();
                 let tx = tx.clone();
                 self.flash("正在试搜…".to_string());
                 tokio::spawn(async move {
@@ -632,8 +640,8 @@ impl App {
                 let settings = self.services().search.get();
                 let view = duckweed_core::tools::websearch::view(&settings);
                 self.flash(format!(
-                    "搜索：{} · DeepSeek {} · Brave {}",
-                    view.resolved, view.deepseek, view.brave
+                    "搜索：{} · DeepSeek {} · Brave {} · FOFA {}",
+                    view.resolved, view.deepseek, view.brave, view.fofa
                 ));
             }
             Err(error) => self.push_system(error),

@@ -218,10 +218,10 @@ pub fn help_text(max_subagents: usize) -> String {
   /memory 跨会话记忆：/memory list | search <词> | add <内容> | remove <编号> | auto [on|off]
           每轮结束后台提取值得长期保留的信息（默认开启；DUCKWEED_AUTO_MEMORY=off 启动时关闭）
   /trust  项目信任：查看项目级 MCP/Hooks/插件/技能；启动时弹窗确认；连按两次 /trust 立即信任；/trust forget 撤销
-  /search 网页搜索：/search 查看状态；/search provider <auto|deepseek|brave|duckduckgo>；
-          /search key <deepseek|brave> <API Key>；/search key remove <deepseek|brave>；
+  /search 网页搜索：/search 查看状态；/search provider <auto|deepseek|brave|duckduckgo|fofa>；
+          /search key <deepseek|brave|fofa> <API Key>；/search key remove <deepseek|brave|fofa>；
           /search base-url <URL|reset>；/search test <关键词> 试搜一次
-          （Key 写入 ~/.duckweed/config.json；环境变量优先于配置）
+          （Key 写入 ~/.duckweed/config.json；环境变量优先于配置；FOFA 用 FOFA 查询语法）
   /mode   切换权限模式：auto（模型自审）/ manual（每次审批）/
           accept-edits（工作区内自动，命令与工作区外审批）/ plan（只读出计划）
   Shift+Tab 循环切换权限模式；工作区为启动目录，上级目录禁止操作

@@ -16,7 +16,7 @@ const CONFIG_VERSION: u32 = 1;
 /// prints a masked form.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct StoredSearch {
-    /// `auto` / `deepseek` / `brave` / `duckduckgo`, or unset for `auto`.
+    /// `auto` / `deepseek` / `brave` / `duckduckgo` / `fofa`, or unset for `auto`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// Override the API host (self-hosted gateway).
@@ -26,6 +26,8 @@ pub struct StoredSearch {
     pub deepseek_api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brave_api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fofa_api_key: Option<String>,
 }
 
 impl StoredSearch {
@@ -35,6 +37,7 @@ impl StoredSearch {
             && self.base_url.is_none()
             && self.deepseek_api_key.is_none()
             && self.brave_api_key.is_none()
+            && self.fofa_api_key.is_none()
     }
 }
 
@@ -282,6 +285,7 @@ mod tests {
             base_url: Some("https://gateway.example".into()),
             deepseek_api_key: Some("sk-deep".into()),
             brave_api_key: None,
+            fofa_api_key: Some("fofa-key".into()),
         };
         save_to(&path, &config).expect("save");
         let loaded = load_from(&path).expect("load");
@@ -291,6 +295,7 @@ mod tests {
             Some("https://gateway.example")
         );
         assert_eq!(loaded.search.deepseek_api_key.as_deref(), Some("sk-deep"));
+        assert_eq!(loaded.search.fofa_api_key.as_deref(), Some("fofa-key"));
 
         // Saving another field must not drop the search block.
         let resaved = StoredConfig::new(

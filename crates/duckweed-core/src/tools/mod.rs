@@ -423,16 +423,16 @@ pub fn definitions(services: &crate::app::Services) -> Vec<ToolDefinition> {
         ),
         ToolDefinition::new(
             "web_search",
-            "检索网页，返回标题、链接和摘要。默认按配置和可用 API Key 在 DeepSeek / Brave / DuckDuckGo 之间自动选择（环境变量 DEEPSEEK_API_KEY、BRAVE_SEARCH_API_KEY，或有 DUCKWEED_SEARCH_PROVIDER 指定）。",
+            "检索网页，返回标题、链接和摘要。默认按配置和可用 API Key 在 DeepSeek / Brave / DuckDuckGo 之间自动选择（环境变量 DEEPSEEK_API_KEY、BRAVE_SEARCH_API_KEY，或有 DUCKWEED_SEARCH_PROVIDER 指定）。provider=fofa 时改用 FOFA 网络空间资产搜索引擎，查询必须写 FOFA 语法（如 app=\"Apache\"、ip=\"192.0.2.0/24\"），需要 FOFA_API_KEY，且不会由 auto 选中。",
             json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "搜索关键词" },
+                    "query": { "type": "string", "description": "搜索关键词；provider=fofa 时使用 FOFA 查询语法（如 app=\"Apache\"）" },
                     "max_results": { "type": "integer", "description": "最多返回条数，默认 8" },
                     "provider": {
                         "type": "string",
-                        "enum": ["auto", "deepseek", "brave", "duckduckgo"],
-                        "description": "搜索服务；默认 auto（按 API Key 选择）"
+                        "enum": ["auto", "deepseek", "brave", "duckduckgo", "fofa"],
+                        "description": "搜索服务；默认 auto（按 API Key 选择 Web 搜索后端）"
                     }
                 },
                 "required": ["query"]
