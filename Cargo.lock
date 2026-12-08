@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "duckweed-cli"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "duckweed-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "flate2",
  "futures-util",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "harness-llm"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "async-stream",
  "futures-util",

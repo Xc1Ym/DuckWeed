@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/harness-llm", "crates/duckweed-core", "crates/duckweed-cli"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 license = "MIT"
 authors = ["Duckweed contributors"]

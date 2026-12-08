@@ -19,7 +19,7 @@ CI 在 push 到 `main` 与 PR 时跑上述检查（`.github/workflows/ci.yml`）
 Windows 任务还会构建 release 版 `duckweed.exe`，并在 Windows 上运行
 `python scripts/verify_windows_resources.py target/release/duckweed.exe`，
 通过系统资源 API 核对图标与版本。
-打 `v<版本号>` 形式的 tag（如 `v0.1.5`）会触发 `release.yml`，生成 GitHub Release 与三平台二进制。
+打 `v<版本号>` 形式的 tag（如 `v0.1.6`）会触发 `release.yml`，生成 GitHub Release 与三平台二进制。
 日常发版由 `release-train.yml` 自动打 tag：`main` 上的 CI 通过后，距上一个 `v*` tag 每合并
 10 个 PR 就升一个补丁版本并发版，见下文「发版」。
 
