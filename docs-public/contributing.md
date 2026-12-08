@@ -56,7 +56,10 @@ Duckweed 欢迎 issue 和 PR。无论你是人还是 AI 助手，动手前请先
 
 ## 发布
 
-发版由维护者操作：修改 `Cargo.toml` 里的 `workspace.package.version`，打 `v<版本号>` 形式的 tag，`release.yml` 会构建三平台二进制并生成 Release。细节见 [docs-public/development.md](development.md)。
+发版由 CI 自动完成：`main` 上 CI 通过后，`release-train.yml` 每累计 10 个合并的 PR 就把
+`workspace.package.version` 升一个补丁版本、打 `v<版本号>` 形式的 tag，`release.yml` 会构建
+三平台二进制并生成 Release；需要立即发版时用
+`gh workflow run release-train.yml --ref main -f force=true`。细节见 [docs-public/development.md](development.md)。
 
 ## 许可
 

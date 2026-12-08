@@ -24,6 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # A workflow_dispatch names the tag to (re)build; a tag push is the
+          # tag itself.
+          ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Check tag against workspace version
@@ -62,6 +65,9 @@ jobs:
             asset: duckweed-windows
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Build the tagged commit, also when a dispatch started the run.
+          ref: ${{ needs.release.outputs.tag }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
