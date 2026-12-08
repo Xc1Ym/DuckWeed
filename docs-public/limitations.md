@@ -1,7 +1,7 @@
 # 已知限制
 
 - 没有图、平台与 Web；单条消息最多 500 轮工具调用（压缩只影响发给模型的历史视图，界面仍保留原文）
-- `web_search` 的 DeepSeek/Brave/FOFA 后端需要 API Key（`DEEPSEEK_API_KEY` / `BRAVE_SEARCH_API_KEY` / `FOFA_API_KEY`）；未配置时只能用 DuckDuckGo 公开页面，可能被限流。FOFA 是网络空间资产搜索引擎，查询须用 FOFA 语法，且每次查询会消耗账户 F 点。四家后端都用本地 mock 验证了请求/鉴权/解析，未在本次会话中对真实端点联调
+- `web_search` 的 DeepSeek/Brave/FOFA 后端需要 API Key（`DEEPSEEK_API_KEY` / `BRAVE_SEARCH_API_KEY` / `FOFA_API_KEY`）；未配置时只能用 DuckDuckGo 公开页面，可能被限流。FOFA 是网络空间资产搜索引擎，查询须用 FOFA 语法，每次查询会消耗账户 F 点，且响应必须按默认的数组行解析（`r_type=json` 会返回字段对象行，Duckweed 会明确报格式错误而不是误报 0 条）。FOFA 的请求、解析与错误路径已用真实账号对真实端点验证；DeepSeek、Brave 仍为本地 mock 验证，未对真实端点联调
 - TUI 的真实终端交互需要在本地终端验证（当前开发沙箱无法分配 pty）；渲染与输入编辑有单元测试
 - Responses / Anthropic 的请求格式按官方文档实现，并用 mock 验证；真实端点如遇字段差异需按实际返回调整
 - 条目耗时只在本次运行内显示，不写入会话文件，`/resume` 恢复后不再显示（工具折叠行里的「· 1.2 秒」是保存的）

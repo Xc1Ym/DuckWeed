@@ -342,7 +342,8 @@ pub fn sample_query(settings: &SearchSettings) -> &'static str {
 fn sample_query_with(settings: &SearchSettings, env: Env<'_>) -> &'static str {
     let resolver = Resolver { settings, env };
     match resolver.resolve_provider(None) {
-        Ok(Provider::Fofa) => "app=\"Apache\"",
+        // The official curl example; actual FOFA accounts return hits for it.
+        Ok(Provider::Fofa) => "title=\"bing\"",
         _ => "duckweed 红队",
     }
 }
@@ -892,6 +893,36 @@ mod tests {
         );
         assert!(raw.contains("fields=link"), "{raw}");
         assert!(raw.contains("size=8"), "{raw}");
+        assert!(
+            !raw.contains("r_type"),
+            "r_type=json changes results to field-keyed objects; keep the default array rows: {raw}"
+        );
+    }
+
+    #[tokio::test]
+    async fn object_rows_are_reported_instead_of_looking_empty() {
+        // Regression for the `r_type=json` shape: rows are field-keyed objects
+        // (numeric port, nested location), so nothing is parseable. That must
+        // be an error, not a silent "no assets found".
+        let body = r#"{"error":false,"size":1,"results":[{"domain":"example.com","host":"example.com","ip":"203.0.113.10","link":"https://example.com","location":{"country_name":"United States"},"os":[],"port":443,"protocol":"https","server":"nginx","title":"Example Site"}]}"#;
+        let (port, _request) = serve_once(body);
+        let base = format!("http://127.0.0.1:{port}");
+        let config = with_fofa(
+            settings(Some("fofa"), Some(&base), None, None),
+            "fofa-secret",
+        );
+        let env = env_from(&[]);
+        let output = run_with(
+            &serde_json::json!({ "query": "app=\"Apache\"" }),
+            &config,
+            &env,
+        )
+        .await;
+        assert!(output.contains("无法识别的结果格式"), "{output}");
+        assert!(
+            !output.contains("没有找到匹配的资产"),
+            "an unparseable response must not be reported as zero assets: {output}"
+        );
     }
 
     #[tokio::test]
@@ -997,7 +1028,7 @@ mod tests {
         let env = env_from(&[]);
         assert_eq!(
             sample_query_with(&settings(Some("fofa"), None, None, None), &env),
-            "app=\"Apache\""
+            "title=\"bing\""
         );
         assert_eq!(
             sample_query_with(&settings(Some("brave"), None, None, None), &env),
@@ -1013,7 +1044,7 @@ mod tests {
         let fofa_by_env = env_from(&[("DUCKWEED_SEARCH_PROVIDER", "fofa")]);
         assert_eq!(
             sample_query_with(&settings(None, None, None, None), &fofa_by_env),
-            "app=\"Apache\""
+            "title=\"bing\""
         );
         let brave_by_env = env_from(&[("DUCKWEED_SEARCH_PROVIDER", "brave")]);
         assert_eq!(

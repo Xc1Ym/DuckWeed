@@ -6,7 +6,9 @@
 //! query must use FOFA syntax (`app="Apache"`, `ip="192.0.2.0/24"`, ...);
 //! `qbase64` is the standard base64 of that query in UTF-8. The JSON response
 //! carries `error`/`errmsg` on failure and `results` as rows of strings in the
-//! order of the requested `fields`.
+//! order of the requested `fields`. Leave `r_type` unset: `r_type=json` makes
+//! FOFA return rows as field-keyed objects (numeric ports, `country_name`
+//! nested under `location`), which is not the documented array shape.
 //!
 //! Only fields that every account may read (the API appendix marks them 「无」)
 //! are requested: paid fields such as `lastupdatetime` or `product` would turn
@@ -59,6 +61,9 @@ pub(super) async fn search(
     // The key travels as a query parameter, so a reqwest error that keeps the
     // request URL would copy it into the transcript; strip the URL from every
     // transport error and redact the key from any server-provided detail.
+    // `r_type` stays unset: `r_type=json` switches `results` from the
+    // documented rows-in-`fields`-order arrays to field-keyed objects, which
+    // `parse` cannot read (and would silently yield an empty search).
     let response = client
         .get(url)
         .query(&[
@@ -67,7 +72,6 @@ pub(super) async fn search(
             ("fields", fields.as_str()),
             ("size", size.as_str()),
             ("page", "1"),
-            ("r_type", "json"),
         ])
         .header("Accept", "application/json")
         .send()
@@ -87,7 +91,22 @@ pub(super) async fn search(
     if value.get("error").and_then(Value::as_bool).unwrap_or(false) {
         return Err(application_error(&value, api_key));
     }
-    Ok(parse(&value))
+    let found = parse(&value);
+    // Never report "no assets" when the response did contain rows: that would
+    // hide an unexpected row shape (the original `r_type=json` bug) behind an
+    // empty search.
+    if found.results.is_empty()
+        && value
+            .get("results")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| !rows.is_empty())
+    {
+        return Err(
+            "FOFA 返回了无法识别的结果格式：results 行不是按 fields 顺序的数组（例如接口返回了 r_type=json 的对象行）"
+                .to_string(),
+        );
+    }
+    Ok(found)
 }
 
 /// Turn the API response into results.
@@ -189,6 +208,8 @@ fn error_hint(message: &str) -> &'static str {
     let mentions = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
     if mentions(&["f点", "f 点", "fpoint", "f-point", "余额", "quota", "积分"]) {
         "（账户 F 点不足，充值后再试）"
+    } else if mentions(&["速度过快", "频繁", "rate limit", "too many", "45012"]) {
+        "（请求过于频繁，稍后再试）"
     } else if mentions(&["权限", "会员", "vip", "套餐", "level", "permission", "升级"]) {
         "（当前账户套餐不支持该字段或查询）"
     } else if mentions(&[
@@ -356,6 +377,16 @@ mod tests {
             "secret-key",
         );
         assert!(quota.contains("F 点"), "{quota}");
+
+        // The real endpoint reports throttling as HTTP 200 + errmsg 45012.
+        let throttled = application_error(
+            &serde_json::json!({
+                "error": true,
+                "errmsg": "[45012] 请求速度过快"
+            }),
+            "secret-key",
+        );
+        assert!(throttled.contains("过于频繁"), "{throttled}");
 
         // The real endpoint answers an unknown key this way (HTTP 200).
         let invalid = application_error(
