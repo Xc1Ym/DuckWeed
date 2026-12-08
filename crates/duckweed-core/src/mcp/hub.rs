@@ -439,13 +439,19 @@ impl McpHub {
             .timeout_secs
             .map(Duration::from_secs)
             .unwrap_or_else(default_timeout);
-        let declared = config.oauth.as_ref();
-        let oauth = match self.build_oauth(&config, declared) {
-            Ok(oauth) => oauth,
-            Err(error) => {
-                self.fail(name, &error);
-                return Err(error);
+        // OAuth is opt-in: only an entry that declares an `"oauth"` object
+        // starts discovery before the server asks for it. A server that
+        // answers 401 is handled by the fallback below.
+        let oauth = if config.oauth.is_some() {
+            match self.build_oauth(&config) {
+                Ok(oauth) => oauth,
+                Err(error) => {
+                    self.fail(name, &error);
+                    return Err(error);
+                }
             }
+        } else {
+            None
         };
         let client = match McpClient::connect_with(
             name,
@@ -462,7 +468,7 @@ impl McpHub {
             // object is treated as OAuth-capable: discover its authorization
             // server and run the browser flow once.
             Err(error) if oauth.is_none() && auto_oauth_allowed(&error) => {
-                let session = match self.build_oauth(&config, None) {
+                let session = match self.build_oauth(&config) {
                     Ok(Some(session)) => Some(session),
                     Ok(None) => None,
                     Err(error) => {
@@ -1089,15 +1095,13 @@ impl McpHub {
         self.home.join(".duckweed").join("mcp-oauth.json")
     }
 
-    /// Build the OAuth session for one HTTP server, if it should use OAuth.
+    /// Build the OAuth session for one HTTP server.
     ///
     /// A static `Authorization` header always wins: the user configured a
-    /// token explicitly, so no browser flow is attempted.
-    fn build_oauth(
-        &self,
-        config: &ServerConfig,
-        declared: Option<&Value>,
-    ) -> Result<Option<Arc<OAuthSession>>, String> {
+    /// token explicitly, so no browser flow is attempted. The caller decides
+    /// whether the flow is opted in by the entry or forced after a 401: an
+    /// undeclared `"oauth"` object yields the default configuration.
+    fn build_oauth(&self, config: &ServerConfig) -> Result<Option<Arc<OAuthSession>>, String> {
         let Endpoint::Http { url, headers } = &config.endpoint else {
             return Ok(None);
         };
@@ -1107,10 +1111,7 @@ impl McpHub {
         {
             return Ok(None);
         }
-        let oauth_config = match declared {
-            Some(value) => OAuthConfig::from_json(Some(value))?,
-            None => OAuthConfig::default(),
-        };
+        let oauth_config = OAuthConfig::from_json(config.oauth.as_ref())?;
         let session = OAuthSession::new(url, oauth_config, self.oauth_store_path())?;
         Ok(Some(Arc::new(session)))
     }
@@ -1695,5 +1696,224 @@ mod tests {
         assert!(unknown.contains("没有提供这个工具"), "{unknown}");
 
         hub.shutdown().await;
+    }
+
+    /// A stand-in Streamable HTTP MCP server: answers `/mcp` with JSON-RPC
+    /// results, 404s every other path, and records the requested paths so a
+    /// test can assert which endpoints the client called.
+    struct MockHttp {
+        port: u16,
+        paths: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockHttp {
+        fn start() -> Self {
+            use std::io::Write;
+            use std::net::TcpListener;
+
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock MCP server");
+            listener
+                .set_nonblocking(true)
+                .expect("nonblocking mock listener");
+            let port = listener.local_addr().expect("mock address").port();
+            let paths = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread_paths = Arc::clone(&paths);
+            let thread_stop = Arc::clone(&stop);
+            let handle = std::thread::spawn(move || {
+                while !thread_stop.load(Ordering::Relaxed) {
+                    let (mut stream, _) = match listener.accept() {
+                        Ok(connection) => connection,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(2));
+                            continue;
+                        }
+                        Err(_) => break,
+                    };
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let Ok(request) = read_http_request(&mut stream) else {
+                        continue;
+                    };
+                    thread_paths
+                        .lock()
+                        .expect("mock path log")
+                        .push(request.path.clone());
+                    let response = if request.path == "/mcp" {
+                        mcp_response(&request.body)
+                    } else {
+                        (
+                            "404 Not Found",
+                            "text/plain",
+                            "404 page not found".to_string(),
+                        )
+                    };
+                    let body = response.2;
+                    let reply = format!(
+                        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        response.0,
+                        response.1,
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(reply.as_bytes());
+                    let _ = stream.flush();
+                }
+            });
+            Self {
+                port,
+                paths,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn url(&self) -> String {
+            format!("http://127.0.0.1:{}/mcp", self.port)
+        }
+
+        fn paths(&self) -> Vec<String> {
+            self.paths.lock().expect("mock path log").clone()
+        }
+    }
+
+    impl Drop for MockHttp {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    struct HttpRequest {
+        path: String,
+        body: String,
+    }
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> Result<HttpRequest, String> {
+        use std::io::Read;
+
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let header_end = loop {
+            if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position + 4;
+            }
+            let read = stream
+                .read(&mut chunk)
+                .map_err(|error| format!("mock 读取请求失败：{error}"))?;
+            if read == 0 {
+                return Err("mock 连接提前关闭".to_string());
+            }
+            buffer.extend_from_slice(&chunk[..read]);
+        };
+        let head = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+        let path = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or_default()
+            .to_string();
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let mut body = buffer[header_end..].to_vec();
+        while body.len() < length {
+            let read = stream
+                .read(&mut chunk)
+                .map_err(|error| format!("mock 读取请求体失败：{error}"))?;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..read]);
+        }
+        body.truncate(length);
+        Ok(HttpRequest {
+            path,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        })
+    }
+
+    /// The reply body for one JSON-RPC request: notifications are acknowledged
+    /// with 202, everything else gets a minimal result.
+    fn mcp_response(body: &str) -> (&'static str, &'static str, String) {
+        let message: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+        let Some(id) = message.get("id") else {
+            return ("202 Accepted", "text/plain", String::new());
+        };
+        let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+        let result = match method {
+            "initialize" => json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "serverInfo": {"name": "mock", "version": "1.0"},
+            }),
+            "tools/list" => json!({"tools": []}),
+            _ => json!({}),
+        };
+        (
+            "200 OK",
+            "application/json",
+            json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_plain_http_server_connects_without_oauth_discovery() {
+        let server = MockHttp::start();
+        let temp = Temp::new("plain-http");
+        temp.write(
+            McpScope::User,
+            json!({"mcpServers": {"plain": {"type": "http", "url": server.url()}}}),
+        );
+        let hub = Arc::new(McpHub::load(&temp.workspace(), &temp.home()));
+
+        hub.connect("plain")
+            .await
+            .expect("an auth-less server connects");
+
+        assert_eq!(hub.view("plain").expect("plain").status, Status::Connected);
+        let paths = server.paths();
+        assert!(
+            !paths.iter().any(|path| path.contains(".well-known")),
+            "OAuth discovery must stay opt-in: {paths:?}"
+        );
+        hub.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_declared_oauth_entry_starts_the_discovery() {
+        let server = MockHttp::start();
+        let temp = Temp::new("declared-oauth");
+        temp.write(
+            McpScope::User,
+            json!({"mcpServers": {
+                "remote": {"type": "http", "url": server.url(), "oauth": {}}
+            }}),
+        );
+        let hub = Arc::new(McpHub::load(&temp.workspace(), &temp.home()));
+
+        let error = hub
+            .connect("remote")
+            .await
+            .expect_err("metadata is missing");
+
+        assert!(error.contains("RFC 9728"), "{error}");
+        let paths = server.paths();
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.starts_with("/.well-known/oauth-protected-resource")),
+            "an opted-in server must run RFC 9728 discovery: {paths:?}"
+        );
     }
 }
