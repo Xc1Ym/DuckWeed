@@ -45,8 +45,10 @@ jobs:
   # `cfg(windows)`, so no other job type-checks or lints them. Lint them here
   # exactly like the other platforms; tests stay on Linux and macOS because the
   # tool tests spawn bash, which a bare Windows runner does not guarantee.
-  windows-lint:
-    name: clippy (windows-latest)
+  # The release build is inspected too, because that is the PE file users
+  # download and its resources are not covered by a compile check.
+  windows-checks:
+    name: checks (windows-latest)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,3 +60,9 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Verify PE icon and version resources
+        run: python scripts/verify_windows_resources.py target/release/duckweed.exe

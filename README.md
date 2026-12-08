@@ -12,6 +12,8 @@ cargo build --release   # 产物：target/release/duckweed
 
 需要 Rust stable 1.88+；也可以在 Releases 下载三平台预编译二进制。
 
+Windows 的 `duckweed.exe` 在编译时由 `build.rs` 内嵌 `crates/duckweed-cli/assets/duckweed.ico`，资源管理器里显示图标与版本信息。macOS 与 Linux 的可执行文件格式没有图标槽位，裸二进制不带图标。图标源文件是 `docs-public/assets/duckweed-mark.svg` 与同名 1024px PNG；改动图标后运行 `python3 scripts/build_icons.py` 重新生成 `.ico`（需要 macOS 的 `sips`）。
+
 ## 用法
 
 ```bash

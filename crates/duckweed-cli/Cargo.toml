@@ -9,6 +9,14 @@ license.workspace = true
 name = "duckweed"
 path = "src/main.rs"
 
+# build.rs embeds the product icon into the Windows executable. This stays a
+# host-side build dependency instead of a `cfg(windows)` one because Cargo
+# resolves build-dependencies against the host: a target gate would break
+# cross-compilation to Windows and make the build script reference a crate that
+# is not there. The script itself does nothing for non-Windows targets.
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 harness-llm = { path = "../harness-llm" }
 duckweed-core = { path = "../duckweed-core" }
