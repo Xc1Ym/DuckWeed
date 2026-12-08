@@ -92,16 +92,19 @@ python3 scripts/mock_sse_server.py &
 
 ## 架构
 
-```
-harness-llm      三种 wire format 的流式客户端与请求策略
-      │
-duckweed-core    引擎：agent 循环、会话运行时、工具、权限、技能、子代理、
-                 后台任务、Hooks、插件、记忆、MCP 客户端
-      │
-duckweed-cli     终端前端（二进制 duckweed）：全屏 TUI 与 --plain 行式模式
+```mermaid
+flowchart TD
+    llm["harness-llm"]
+    core["duckweed-core"]
+    cli["duckweed-cli"]
+
+    llm --> core --> cli
+
+    classDef crate fill:#F2FAF1,stroke:#63BD55,stroke-width:1.5px,color:#1f2328
+    class llm,core,cli crate
 ```
 
-依赖方向单向：前端只负责采集输入、渲染界面和回传选择，业务规则与状态都在引擎里。
+依赖方向单向（`duckweed-cli` → `duckweed-core` → `harness-llm`），业务规则与状态都在引擎里。
 
 ## 开发与验证
 
@@ -115,13 +118,6 @@ bash scripts/check-arch.sh
 ```
 
 CI 在 push 到 `main` 与 PR 时跑同一套检查（Linux / macOS / Windows 三平台，格式化与架构护栏只在 Linux 上执行一次）。
-
-<details>
-<summary>Windows 可执行文件图标</summary>
-
-Windows 的 `duckweed.exe` 在编译时由 `crates/duckweed-cli/build.rs` 内嵌 `crates/duckweed-cli/assets/duckweed.ico`，资源管理器里显示图标与版本信息；macOS 与 Linux 的裸二进制没有图标槽位。图标源文件是 `docs-public/assets/duckweed-mark.svg` 与同名 1024px PNG，改动图标后运行 `python3 scripts/build_icons.py` 重新生成 `.ico`（需要 macOS 的 `sips`）。
-
-</details>
 
 ## 路线图
 
