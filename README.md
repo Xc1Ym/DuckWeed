@@ -90,6 +90,9 @@ python3 scripts/mock_sse_server.py &
 | [开发与本地验证](docs-public/development.md) | 构建、测试、发版、目录结构 |
 | [贡献指南](docs-public/contributing.md) | Issue / PR 约定与检查项 |
 
+> [!NOTE]
+> 本文档只保留概览。除维护者专门要求外，功能开发与缺陷修复都不修改 README，变更说明写进上表对应的文档。
+
 ## 架构
 
 ```mermaid
