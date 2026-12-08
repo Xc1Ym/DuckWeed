@@ -1,25 +1,32 @@
 //! `web_search` tool: query a search provider and return readable results.
 //!
-//! Three providers are supported, in the order they are preferred when the
-//! caller does not choose one:
+//! Four providers are supported:
 //!
 //! - **DeepSeek** (`POST https://api.deepseek.com/v1/tools/search`): needs
 //!   `DEEPSEEK_API_KEY`;
 //! - **Brave** (`GET https://api.search.brave.com/res/v1/web/search`): needs
 //!   `BRAVE_SEARCH_API_KEY` (or `BRAVE_API_KEY`);
-//! - **DuckDuckGo** (public HTML endpoint): no key, may be rate limited.
+//! - **DuckDuckGo** (public HTML endpoint): no key, may be rate limited;
+//! - **FOFA** (`GET https://fofa.info/api/v1/search/all`): needs
+//!   `FOFA_API_KEY` (or `FOFA_KEY`); it searches FOFA's cyberspace asset index,
+//!   so the query uses FOFA syntax instead of web keywords.
 //!
 //! Selection: the `provider` tool argument wins; otherwise
 //! `DUCKWEED_SEARCH_PROVIDER` (`auto` by default) decides, where `auto` picks
-//! the first provider whose key is configured and falls back to DuckDuckGo.
+//! the first *web* provider whose key is configured (DeepSeek → Brave) and
+//! falls back to DuckDuckGo. FOFA is deliberately never picked by `auto`: a
+//! web-style query would be rejected by its grammar.
 //! `DUCKWEED_SEARCH_BASE_URL` overrides the API host (self-hosted gateways).
 //!
-//! A keyed provider that fails (network error, 401, 429) falls back to
+//! A keyed *web* provider that fails (network error, 401, 429) falls back to
 //! DuckDuckGo so a search still returns something; the transcript records why.
+//! FOFA is excluded from that fallback: replaying a FOFA query on a web index
+//! would silently answer a different question.
 
 mod brave;
 mod deepseek;
 mod duckduckgo;
+mod fofa;
 
 use serde_json::Value;
 
@@ -36,6 +43,7 @@ pub(crate) enum Provider {
     DuckDuckGo,
     Brave,
     DeepSeek,
+    Fofa,
 }
 
 impl Provider {
@@ -45,6 +53,7 @@ impl Provider {
             "duckduckgo" | "ddg" => Some(Self::DuckDuckGo),
             "brave" => Some(Self::Brave),
             "deepseek" => Some(Self::DeepSeek),
+            "fofa" => Some(Self::Fofa),
             _ => None,
         }
     }
@@ -54,6 +63,7 @@ impl Provider {
             Self::DuckDuckGo => "DuckDuckGo",
             Self::Brave => "Brave",
             Self::DeepSeek => "DeepSeek",
+            Self::Fofa => "FOFA",
         }
     }
 
@@ -63,6 +73,7 @@ impl Provider {
             Self::DuckDuckGo => &[],
             Self::Brave => &brave::API_KEY_ENV,
             Self::DeepSeek => &deepseek::API_KEY_ENV,
+            Self::Fofa => &fofa::API_KEY_ENV,
         }
     }
 
@@ -71,7 +82,16 @@ impl Provider {
             Self::DuckDuckGo => "https://duckduckgo.com",
             Self::Brave => brave::DEFAULT_BASE_URL,
             Self::DeepSeek => deepseek::DEFAULT_BASE_URL,
+            Self::Fofa => fofa::DEFAULT_BASE_URL,
         }
+    }
+
+    /// Whether a failed search should be retried on the public web index.
+    ///
+    /// FOFA's grammar and asset index are not interchangeable with a web
+    /// search, so its errors are reported instead of being replayed elsewhere.
+    fn falls_back_to_duckduckgo(self) -> bool {
+        matches!(self, Self::Brave | Self::DeepSeek)
     }
 }
 
@@ -82,6 +102,7 @@ pub struct SearchSettings {
     pub base_url: Option<String>,
     pub deepseek_api_key: Option<String>,
     pub brave_api_key: Option<String>,
+    pub fofa_api_key: Option<String>,
 }
 
 impl SearchSettings {
@@ -92,6 +113,7 @@ impl SearchSettings {
             base_url: stored.base_url.clone(),
             deepseek_api_key: stored.deepseek_api_key.clone(),
             brave_api_key: stored.brave_api_key.clone(),
+            fofa_api_key: stored.fofa_api_key.clone(),
         }
     }
 
@@ -102,6 +124,7 @@ impl SearchSettings {
             base_url: self.base_url.clone(),
             deepseek_api_key: self.deepseek_api_key.clone(),
             brave_api_key: self.brave_api_key.clone(),
+            fofa_api_key: self.fofa_api_key.clone(),
         }
     }
 
@@ -111,6 +134,7 @@ impl SearchSettings {
             Provider::DuckDuckGo => return None,
             Provider::Brave => self.brave_api_key.as_deref(),
             Provider::DeepSeek => self.deepseek_api_key.as_deref(),
+            Provider::Fofa => self.fofa_api_key.as_deref(),
         }?;
         let key = key.trim();
         (!key.is_empty()).then_some(key)
@@ -153,6 +177,9 @@ impl Resolver<'_> {
     }
 
     /// First provider with a key, in preference order.
+    ///
+    /// FOFA is absent on purpose: it only accepts FOFA grammar, so choosing it
+    /// automatically would break ordinary keyword searches.
     fn auto_provider(&self) -> Provider {
         [Provider::DeepSeek, Provider::Brave]
             .into_iter()
@@ -167,7 +194,7 @@ impl Resolver<'_> {
                 return Ok(self.auto_provider());
             }
             return Provider::parse(name).ok_or_else(|| {
-                format!("未知搜索服务：{name}（可选 auto/duckduckgo/brave/deepseek）")
+                format!("未知搜索服务：{name}（可选 auto/duckduckgo/brave/deepseek/fofa）")
             });
         }
         match self.value("DUCKWEED_SEARCH_PROVIDER", self.settings.provider.as_ref()) {
@@ -175,7 +202,7 @@ impl Resolver<'_> {
             Some(name) if name.eq_ignore_ascii_case("auto") => Ok(self.auto_provider()),
             Some(name) => Provider::parse(&name).ok_or_else(|| {
                 format!(
-                    "未知搜索服务：{name}（DUCKWEED_SEARCH_PROVIDER 或 /search provider 可选 auto/duckduckgo/brave/deepseek）"
+                    "未知搜索服务：{name}（DUCKWEED_SEARCH_PROVIDER 或 /search provider 可选 auto/duckduckgo/brave/deepseek/fofa）"
                 )
             }),
         }
@@ -196,6 +223,7 @@ pub fn canonical_provider(name: &str) -> Option<&'static str> {
         "deepseek" => Some("deepseek"),
         "brave" => Some("brave"),
         "duckduckgo" | "ddg" => Some("duckduckgo"),
+        "fofa" => Some("fofa"),
         _ => None,
     }
 }
@@ -234,6 +262,7 @@ pub struct SearchView {
     /// Masked key state, e.g. `sk-a…cdef（config.json）` or `未配置`.
     pub deepseek: String,
     pub brave: String,
+    pub fofa: String,
     /// `默认端点` or the configured gateway.
     pub base_url: String,
     /// Config file the panel writes to.
@@ -255,9 +284,6 @@ pub(crate) fn view_with(settings: &SearchSettings, env: Env<'_>) -> SearchView {
         .unwrap_or("auto")
         .to_string();
     let provider_source = source(env, "DUCKWEED_SEARCH_PROVIDER", settings.provider.is_some());
-    let options = "（可选 auto/deepseek/brave/duckduckgo，回车切换）";
-    let structured = "（回车打开配置面板）";
-    let _ = (options, structured);
     let key_state = |provider: Provider, key: Option<&str>| {
         if provider
             .key_env()
@@ -275,6 +301,7 @@ pub(crate) fn view_with(settings: &SearchSettings, env: Env<'_>) -> SearchView {
     };
     let deepseek = key_state(Provider::DeepSeek, settings.deepseek_api_key.as_deref());
     let brave = key_state(Provider::Brave, settings.brave_api_key.as_deref());
+    let fofa = key_state(Provider::Fofa, settings.fofa_api_key.as_deref());
     let base_url = resolver
         .value("DUCKWEED_SEARCH_BASE_URL", settings.base_url.as_ref())
         .map(|url| url.to_string())
@@ -288,6 +315,7 @@ pub(crate) fn view_with(settings: &SearchSettings, env: Env<'_>) -> SearchView {
         provider_source,
         deepseek,
         brave,
+        fofa,
         base_url,
         config_path,
     }
@@ -296,6 +324,15 @@ pub(crate) fn view_with(settings: &SearchSettings, env: Env<'_>) -> SearchView {
 /// View using the process environment.
 pub fn view(settings: &SearchSettings) -> SearchView {
     view_with(settings, &|name| std::env::var(name).ok())
+}
+
+/// Default query for `/search test`, written in the selected provider's
+/// grammar: FOFA rejects ordinary web keywords, so its sample is a FOFA query.
+pub fn sample_query(settings: &SearchSettings) -> &'static str {
+    match settings.provider.as_deref().map(str::trim) {
+        Some(name) if name.eq_ignore_ascii_case("fofa") => "app=\"Apache\"",
+        _ => "duckweed 红队",
+    }
 }
 
 /// Tool entry point.
@@ -325,28 +362,35 @@ async fn run_with(args: &Value, settings: &SearchSettings, env: Env<'_>) -> Stri
     };
 
     let mut note = None;
-    let mut results = match search(provider, query, max_results, &resolver).await {
-        Ok(results) => results,
+    let mut outcome = match search(provider, query, max_results, &resolver).await {
+        Ok(outcome) => outcome,
         Err(error) => {
-            // A keyed provider that fails should not lose the search entirely.
-            if provider == Provider::DuckDuckGo {
+            // A keyed web provider that fails should not lose the search
+            // entirely. FOFA's grammar does not survive the trip to a web
+            // index, so its failures are reported instead.
+            if !provider.falls_back_to_duckduckgo() {
                 return error;
             }
             note = Some(format!("（{error}；已回退到 DuckDuckGo）"));
-            duckduckgo::search(query, max_results).await
+            SearchOutcome::plain(duckduckgo::search(query, max_results).await)
         }
     };
-    if results.is_empty() && provider != Provider::DuckDuckGo {
+    if outcome.results.is_empty() && provider.falls_back_to_duckduckgo() {
         // The API answered but had nothing; one more try on the public index.
-        results = duckduckgo::search(query, max_results).await;
+        outcome = SearchOutcome::plain(duckduckgo::search(query, max_results).await);
     }
-    if results.is_empty() {
+    if outcome.results.is_empty() {
         let mut message = String::new();
         if let Some(note) = note {
             message.push_str(&note);
             message.push('\n');
         }
-        message.push_str("没有找到相关网页结果（搜索接口可能被限流）。");
+        message.push_str(match provider {
+            Provider::Fofa => {
+                "没有找到匹配的资产（检查 FOFA 查询语法，或账户是否有该查询的权限）。"
+            }
+            _ => "没有找到相关网页结果（搜索接口可能被限流）。",
+        });
         return message;
     }
     let mut out = String::new();
@@ -354,8 +398,14 @@ async fn run_with(args: &Value, settings: &SearchSettings, env: Env<'_>) -> Stri
         out.push_str(&note);
         out.push('\n');
     }
-    out.push_str(&format!("搜索：{query}（{}）\n", provider.label()));
-    for (index, result) in results.iter().enumerate() {
+    match &outcome.summary {
+        Some(summary) => out.push_str(&format!(
+            "搜索：{query}（{}，{summary}）\n",
+            provider.label()
+        )),
+        None => out.push_str(&format!("搜索：{query}（{}）\n", provider.label())),
+    }
+    for (index, result) in outcome.results.iter().enumerate() {
         out.push_str(&format!(
             "{}. {} — {}\n   {}\n",
             index + 1,
@@ -367,15 +417,31 @@ async fn run_with(args: &Value, settings: &SearchSettings, env: Env<'_>) -> Stri
     crate::tools::truncate(&out)
 }
 
+/// What one provider returned: the hits plus anything worth adding to the
+/// header line (FOFA reports the total number of matching assets).
+struct SearchOutcome {
+    results: Vec<SearchResult>,
+    summary: Option<String>,
+}
+
+impl SearchOutcome {
+    fn plain(results: Vec<SearchResult>) -> Self {
+        Self {
+            results,
+            summary: None,
+        }
+    }
+}
+
 /// Run one provider.
 async fn search(
     provider: Provider,
     query: &str,
     count: usize,
     resolver: &Resolver<'_>,
-) -> Result<Vec<SearchResult>, String> {
+) -> Result<SearchOutcome, String> {
     match provider {
-        Provider::DuckDuckGo => Ok(duckduckgo::search(query, count).await),
+        Provider::DuckDuckGo => Ok(SearchOutcome::plain(duckduckgo::search(query, count).await)),
         Provider::Brave => {
             let key = resolver
                 .key(provider)
@@ -388,6 +454,7 @@ async fn search(
                 count,
             )
             .await
+            .map(SearchOutcome::plain)
         }
         Provider::DeepSeek => {
             let key = resolver
@@ -401,6 +468,24 @@ async fn search(
                 count,
             )
             .await
+            .map(SearchOutcome::plain)
+        }
+        Provider::Fofa => {
+            let key = resolver
+                .key(provider)
+                .ok_or_else(|| missing_key_message(provider))?;
+            let found = fofa::search(
+                &crate::tools::http_client(),
+                &resolver.base_url(provider),
+                &key,
+                query,
+                count,
+            )
+            .await?;
+            Ok(SearchOutcome {
+                results: found.results,
+                summary: found.total.map(|total| format!("共 {total} 条资产")),
+            })
         }
     }
 }
@@ -413,6 +498,10 @@ fn missing_key_message(provider: Provider) -> String {
         }
         Provider::Brave => {
             "配置错误：选择 Brave 搜索需要设置环境变量 BRAVE_SEARCH_API_KEY（或 BRAVE_API_KEY）"
+                .to_string()
+        }
+        Provider::Fofa => {
+            "配置错误：选择 FOFA 搜索需要设置环境变量 FOFA_API_KEY（或 FOFA_KEY），可在 FOFA 个人中心获取"
                 .to_string()
         }
         Provider::DuckDuckGo => String::new(),
@@ -444,7 +533,40 @@ mod tests {
             base_url: base_url.map(str::to_string),
             deepseek_api_key: deepseek.map(str::to_string),
             brave_api_key: brave.map(str::to_string),
+            fofa_api_key: None,
         }
+    }
+
+    /// The same settings with a stored FOFA key.
+    fn with_fofa(mut settings: SearchSettings, key: &str) -> SearchSettings {
+        settings.fofa_api_key = Some(key.to_string());
+        settings
+    }
+
+    #[test]
+    fn fofa_is_never_selected_automatically() {
+        // Even with a key configured, `auto` must keep searching the web:
+        // FOFA would reject an ordinary keyword query.
+        let fofa_only = with_fofa(settings(None, None, None, None), "fofa-key");
+        let env = env_from(&[]);
+        assert_eq!(
+            Resolver {
+                settings: &fofa_only,
+                env: &env
+            }
+            .auto_provider(),
+            Provider::DuckDuckGo
+        );
+        assert_eq!(
+            Resolver {
+                settings: &fofa_only,
+                env: &env
+            }
+            .resolve_provider(Some("fofa"))
+            .expect("provider"),
+            Provider::Fofa
+        );
+        assert_eq!(canonical_provider("FOFA"), Some("fofa"));
     }
 
     #[test]
@@ -618,6 +740,15 @@ mod tests {
         let env = env_from(&[]);
         let output = run_with(&serde_json::json!({ "query": "rust" }), &config, &env).await;
         assert!(output.contains("DEEPSEEK_API_KEY"), "{output}");
+
+        let fofa = settings(Some("fofa"), Some("http://127.0.0.1:9"), None, None);
+        let output = run_with(
+            &serde_json::json!({ "query": "app=\"Apache\"" }),
+            &fofa,
+            &env,
+        )
+        .await;
+        assert!(output.contains("FOFA_API_KEY"), "{output}");
     }
 
     /// Start a one-shot HTTP server that records the request and answers with
@@ -687,6 +818,99 @@ mod tests {
         assert!(request.contains("q=rust"), "{request}");
     }
 
+    #[tokio::test]
+    async fn fofa_end_to_end_encodes_the_query_and_reports_the_total() {
+        let body = r#"{"error":false,"size":8555,"page":1,"results":[["https://example.com","example.com","203.0.113.10","443","https","Example Site","nginx","United States","example.com","Ubuntu"]]}"#;
+        let (port, request) = serve_once(body);
+        let base = format!("http://127.0.0.1:{port}");
+        let config = with_fofa(
+            settings(Some("fofa"), Some(&base), None, None),
+            "fofa-secret",
+        );
+        let env = env_from(&[]);
+        let output = run_with(
+            &serde_json::json!({ "query": "app=\"Apache\"" }),
+            &config,
+            &env,
+        )
+        .await;
+        assert!(
+            output.contains("搜索：app=\"Apache\"（FOFA，共 8555 条资产）"),
+            "{output}"
+        );
+        assert!(
+            output.contains("1. Example Site — https://example.com"),
+            "{output}"
+        );
+        assert!(output.contains("203.0.113.10:443"), "{output}");
+        let raw = request.lock().expect("request").clone();
+        assert!(raw.contains("GET /api/v1/search/all"), "{raw}");
+        assert!(raw.contains("key=fofa-secret"), "{raw}");
+        assert!(
+            raw.contains("qbase64=YXBwPSJBcGFjaGUi"),
+            "the query must be base64-encoded: {raw}"
+        );
+        assert!(raw.contains("fields=link"), "{raw}");
+        assert!(raw.contains("size=8"), "{raw}");
+    }
+
+    #[tokio::test]
+    async fn fofa_errors_are_reported_instead_of_replayed_on_duckduckgo() {
+        // A connection error has no FOFA grammar to translate, so no web
+        // fallback may run (that would hit the real network in a unit test).
+        let config = with_fofa(
+            settings(Some("fofa"), Some("http://127.0.0.1:9"), None, None),
+            "fofa-secret",
+        );
+        let env = env_from(&[]);
+        let output = run_with(
+            &serde_json::json!({ "query": "app=\"Apache\"" }),
+            &config,
+            &env,
+        )
+        .await;
+        assert!(output.contains("FOFA 搜索请求失败"), "{output}");
+        assert!(!output.contains("DuckDuckGo"), "{output}");
+    }
+
+    #[tokio::test]
+    async fn a_fofa_application_error_surfaces_errmsg() {
+        let body = r#"{"error":true,"errmsg":"[-401] key is invalid"}"#;
+        let (port, _request) = serve_once(body);
+        let base = format!("http://127.0.0.1:{port}");
+        let config = with_fofa(settings(Some("fofa"), Some(&base), None, None), "bad-key");
+        let env = env_from(&[]);
+        let output = run_with(
+            &serde_json::json!({ "query": "app=\"Apache\"" }),
+            &config,
+            &env,
+        )
+        .await;
+        assert!(output.contains("key is invalid"), "{output}");
+        assert!(output.contains("FOFA_API_KEY"), "{output}");
+        assert!(!output.contains("DuckDuckGo"), "{output}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_fofa_result_set_is_not_retried_on_duckduckgo() {
+        let body = r#"{"error":false,"size":0,"results":[]}"#;
+        let (port, _request) = serve_once(body);
+        let base = format!("http://127.0.0.1:{port}");
+        let config = with_fofa(
+            settings(Some("fofa"), Some(&base), None, None),
+            "fofa-secret",
+        );
+        let env = env_from(&[]);
+        let output = run_with(
+            &serde_json::json!({ "query": "app=\"NoSuchProduct\"" }),
+            &config,
+            &env,
+        )
+        .await;
+        assert!(output.contains("没有找到匹配的资产"), "{output}");
+        assert!(!output.contains("DuckDuckGo"), "{output}");
+    }
+
     #[test]
     fn keys_are_masked() {
         assert_eq!(mask_key("sk-1234567890abcd"), "sk-1…abcd");
@@ -696,11 +920,14 @@ mod tests {
 
     #[test]
     fn the_view_names_the_provider_and_never_prints_a_full_key() {
-        let stored = settings(
-            Some("brave"),
-            None,
-            Some("sk-deepseek-secret-1234"),
-            Some("brave-secret-abcd"),
+        let stored = with_fofa(
+            settings(
+                Some("brave"),
+                None,
+                Some("sk-deepseek-secret-1234"),
+                Some("brave-secret-abcd"),
+            ),
+            "fofa-secret-wxyz",
         );
         let env = env_from(&[]);
         let view = view_with(&stored, &env);
@@ -709,9 +936,27 @@ mod tests {
         assert_eq!(view.provider_source, "config.json");
         assert_eq!(view.deepseek, "sk-d…1234（config.json）");
         assert_eq!(view.brave, "brav…abcd（config.json）");
+        assert_eq!(view.fofa, "fofa…wxyz（config.json）");
         assert!(!view.deepseek.contains("sk-deepseek-secret-1234"));
         assert!(!view.brave.contains("brave-secret-abcd"));
+        assert!(!view.fofa.contains("fofa-secret-wxyz"));
         assert_eq!(view.base_url, "默认端点");
+    }
+
+    #[test]
+    fn the_test_query_follows_the_selected_grammar() {
+        assert_eq!(
+            sample_query(&settings(Some("fofa"), None, None, None)),
+            "app=\"Apache\""
+        );
+        assert_eq!(
+            sample_query(&settings(Some("brave"), None, None, None)),
+            "duckweed 红队"
+        );
+        assert_eq!(
+            sample_query(&settings(None, None, None, None)),
+            "duckweed 红队"
+        );
     }
 
     #[test]
@@ -719,6 +964,7 @@ mod tests {
         let stored = settings(None, None, Some("sk-stored"), None);
         let env = env_from(&[
             ("DEEPSEEK_API_KEY", "sk-from-env"),
+            ("FOFA_KEY", "fofa-from-env"),
             ("DUCKWEED_SEARCH_PROVIDER", "duckduckgo"),
         ]);
         let view = view_with(&stored, &env);
@@ -726,22 +972,29 @@ mod tests {
         assert_eq!(view.provider, "auto");
         assert_eq!(view.provider_source, "环境变量");
         assert_eq!(view.deepseek, "已设置（环境变量）");
+        assert_eq!(view.fofa, "已设置（环境变量）");
         assert!(!view.deepseek.contains("sk-from-env"));
+        assert!(!view.fofa.contains("fofa-from-env"));
     }
 
     #[test]
     fn settings_roundtrip_through_the_config_form() {
-        let settings = settings(
-            Some("brave"),
-            Some("https://gateway.example"),
-            Some("d"),
-            Some("b"),
+        let settings = with_fofa(
+            settings(
+                Some("brave"),
+                Some("https://gateway.example"),
+                Some("d"),
+                Some("b"),
+            ),
+            "f",
         );
         let stored = settings.to_stored();
         assert_eq!(stored.provider.as_deref(), Some("brave"));
         assert_eq!(stored.brave_api_key.as_deref(), Some("b"));
+        assert_eq!(stored.fofa_api_key.as_deref(), Some("f"));
         let back = SearchSettings::from_stored(&stored);
         assert_eq!(back.deepseek_api_key.as_deref(), Some("d"));
+        assert_eq!(back.fofa_api_key.as_deref(), Some("f"));
         assert_eq!(back.base_url.as_deref(), Some("https://gateway.example"));
     }
 }

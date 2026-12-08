@@ -76,7 +76,7 @@
 | `/plugin` | 插件面板（`Enter` 启用/禁用 · `u` 卸载 · `i` 安装 · `r` 重载）；带参数：`list`/`show <名字>`/`enable`/`disable`/`reload`/`install <目录\|git 地址> [名字]`/`remove <名字>` |
 | `/memory` | 记忆面板（`Enter` 在面板内查看详情（`↑/↓` 滚动、`Esc` 返回）· `d` 删除 · `a` 添加）；带参数：`list`/`search <关键词>`/`add <内容>`/`remove <编号>`/`auto [on\|off\|status]`（开关每轮结束后的自动记忆） |
 | `/trust` | 项目信任：查看需要信任的项目级资源；启动时弹窗确认（默认不信任）；连续两次 `/trust` 可立即启用；`/trust forget` 撤销并恢复询问 |
-| `/search` | 网页搜索可视化面板（`Enter` 操作 · `d` 清除 · `Esc` 关闭；`试搜一次` 的结果在面板内查看）；带参数：`provider <auto\|deepseek\|brave\|duckduckgo>`/`key <deepseek\|brave> <API Key>`/`key remove <服务>`/`base-url <URL\|reset>`/`test <关键词>`；配置写入 `config.json` 的 `search` 块 |
+| `/search` | 网页搜索可视化面板（`Enter` 操作 · `d` 清除 · `Esc` 关闭；`试搜一次` 的结果在面板内查看）；带参数：`provider <auto\|deepseek\|brave\|duckduckgo\|fofa>`/`key <deepseek\|brave\|fofa> <API Key>`/`key remove <服务>`/`base-url <URL\|reset>`/`test <关键词>`；配置写入 `config.json` 的 `search` 块；FOFA 需用 FOFA 查询语法 |
 
 ## 状态栏
 

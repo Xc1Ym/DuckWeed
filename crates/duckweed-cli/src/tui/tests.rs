@@ -91,6 +91,8 @@ fn search_panel_cycles_the_provider_and_collects_keys() {
     let rows = app.action_panel_rows();
     assert!(rows[0].0.contains("服务"), "{rows:?}");
     assert!(rows[1].0.contains("DeepSeek Key"), "{rows:?}");
+    assert!(rows[2].0.contains("Brave Key"), "{rows:?}");
+    assert!(rows[3].0.contains("FOFA Key"), "{rows:?}");
 
     // Row 0: Enter cycles auto → deepseek.
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx)
@@ -119,6 +121,25 @@ fn search_panel_cycles_the_provider_and_collects_keys() {
     app.on_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE), &tx)
         .expect("delete");
     assert!(app.services().search.get().deepseek_api_key.is_none());
+
+    // Row 3 asks for the FOFA key in the same way.
+    for _ in 0..2 {
+        app.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &tx)
+            .expect("down");
+    }
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx)
+        .expect("enter");
+    assert!(
+        app.pending_input_is_secret(),
+        "the FOFA key must be typed as a secret"
+    );
+    app.input.insert_str("fofa-key-123456");
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx)
+        .expect("save");
+    assert_eq!(
+        app.services().search.get().fofa_api_key.as_deref(),
+        Some("fofa-key-123456")
+    );
 
     // Esc closes the panel.
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &tx)
@@ -641,6 +662,13 @@ fn search_command_configures_provider_and_keys() {
         "the provider is stored in the session settings"
     );
 
+    app.handle_command("/search provider fofa", &tx);
+    assert_eq!(
+        app.services().search.get().provider.as_deref(),
+        Some("fofa"),
+        "FOFA is a selectable provider"
+    );
+
     app.handle_command("/search key deepseek sk-deepseek-secret-1234", &tx);
     assert_eq!(
         app.services().search.get().deepseek_api_key.as_deref(),
@@ -659,6 +687,24 @@ fn search_command_configures_provider_and_keys() {
 
     app.handle_command("/search key remove deepseek", &tx);
     assert!(app.services().search.get().deepseek_api_key.is_none());
+
+    app.handle_command("/search key fofa fofa-secret-5678", &tx);
+    assert_eq!(
+        app.services().search.get().fofa_api_key.as_deref(),
+        Some("fofa-secret-5678")
+    );
+    let notice = app
+        .notice
+        .as_ref()
+        .map(|notice| notice.text.clone())
+        .unwrap_or_default();
+    assert!(notice.contains("fofa…5678"), "status is masked: {notice}");
+    assert!(
+        !notice.contains("fofa-secret-5678"),
+        "the full key must never reach the transcript: {notice}"
+    );
+    app.handle_command("/search key remove fofa", &tx);
+    assert!(app.services().search.get().fofa_api_key.is_none());
 
     app.handle_command("/search base-url https://gateway.example/", &tx);
     assert_eq!(

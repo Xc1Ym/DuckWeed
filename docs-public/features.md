@@ -462,8 +462,8 @@ TUI 模式默认启用：
 | `edit` | 对已有文件做精确字符串替换（默认要求唯一匹配，可 `replace_all`） |
 | `grep` | 按正则搜索文件内容，返回路径:行号:内容，支持目录递归与 include 过滤 |
 | `web_fetch` | 抓取网页并返回可读文本（HTML 去标签） |
-| `web_search` | 检索网页，返回标题/链接/摘要；支持 DeepSeek、Brave、DuckDuckGo 三家（见下） |
-| `web_search`（服务） | `provider` 可选 `auto`（默认）/`deepseek`/`brave`/`duckduckgo`；`auto` 按 API Key 依次选择 DeepSeek → Brave → DuckDuckGo，可指定的服务失败时回退到 DuckDuckGo 并在结果里说明原因 |
+| `web_search` | 检索网页，返回标题/链接/摘要；支持 DeepSeek、Brave、DuckDuckGo、FOFA 四家（见下） |
+| `web_search`（服务） | `provider` 可选 `auto`（默认）/`deepseek`/`brave`/`duckduckgo`/`fofa`；`auto` 按 API Key 依次选择 DeepSeek → Brave → DuckDuckGo，可指定的 Web 服务失败时回退到 DuckDuckGo 并在结果里说明原因；FOFA 只按显式指定使用，失败不回退 |
 | `mcp__<服务器>__<工具>` | 已连接 MCP 服务器提供的工具（名字由服务器名与工具名拼成，见「MCP 服务器」） |
 
 ### 可视化配置面板
@@ -473,7 +473,7 @@ TUI 模式默认启用：
 
 | 命令 | 面板内容 | 按键 |
 | --- | --- | --- |
-| `/search` | 搜索服务、两个 Key、API 地址、试搜 | `Enter` 操作 · `d` 清除/删除 · `Esc` 关闭 |
+| `/search` | 搜索服务、三个 Key、API 地址、试搜 | `Enter` 操作 · `d` 清除/删除 · `Esc` 关闭 |
 | `/skill` | 技能列表（空时显示「安装技能」行） | `Enter` 启用/禁用 · `i` 在输入框填 SKILL.md 链接或本地目录安装 · `u` 卸载 · `r` 重扫 |
 | `/mcp` | MCP 服务器（空时显示「添加服务器」行） | `Enter` 启用/连接/禁用 · `a` 在输入框填 `<名字> <URL>` 或 `<名字> <JSON>` 添加 · `r` 重连 · `u` 删除 |
 | `/plugin` | 插件列表与启用状态 | `Enter` 启用/禁用 · `u` 卸载 · `i` 安装 · `r` 重载 |
@@ -493,29 +493,33 @@ TUI 模式默认启用：
 
 ### 网页搜索
 
-`web_search` 支持三家后端，选择顺序：工具参数 `provider` → 环境变量 `DUCKWEED_SEARCH_PROVIDER` → 自动。
+`web_search` 支持四家后端，选择顺序：工具参数 `provider` → 环境变量 `DUCKWEED_SEARCH_PROVIDER` → 自动。
 
 | 服务 | 端点 | 需要的环境变量 | 说明 |
 | --- | --- | --- | --- |
 | DeepSeek | `POST https://api.deepseek.com/v1/tools/search` | `DEEPSEEK_API_KEY` | 自研搜索索引，返回 snippet/summary/日期/权威度；每千次约 $0.75，5 QPS |
 | Brave | `GET https://api.search.brave.com/res/v1/web/search` | `BRAVE_SEARCH_API_KEY`（兼容 `BRAVE_API_KEY`） | 独立索引，`X-Subscription-Token` 鉴权，需订阅 Web Search 计划 |
 | DuckDuckGo | `https://html.duckduckgo.com/html/` + Instant Answer | 无 | 免 Key，可能被限流；作为兜底 |
+| FOFA | `GET https://fofa.info/api/v1/search/all` | `FOFA_API_KEY`（兼容 `FOFA_KEY`） | 网络空间资产搜索引擎；查询须用 FOFA 语法（`app="Apache"`、`ip="192.0.2.0/24"`、`domain="example.com"`），每次查询消耗账户 F 点 |
 
 - **可视化配置（推荐）**：TUI 里直接输入 `/search` 打开面板（与 `/skill`、`/mcp` 相同的浮层交互）：
-  - `服务` 行：`Enter` 在 `auto → deepseek → brave → duckduckgo` 之间切换并保存；
-  - `DeepSeek Key` / `Brave Key` 行：`Enter` 在输入框里输入新 Key（标题会提示「输入 …（Enter 保存 · Esc 取消）」），`d` 删除；
+  - `服务` 行：`Enter` 在 `auto → deepseek → brave → duckduckgo → fofa` 之间切换并保存；
+  - `DeepSeek Key` / `Brave Key` / `FOFA Key` 行：`Enter` 在输入框里输入新 Key（标题会提示「输入 …（Enter 保存 · Esc 取消）」），`d` 删除；
   - `API 地址` 行：`Enter` 输入自建网关，`d` 恢复默认；`试搜一次` 用当前配置直接搜一条，结果在面板内以只读详情显示（`↑/↓` 滚动、`Esc` 返回），同时保留一条对话记录；
   - `↑/↓` 选择、`Esc` 关闭；改动立即写入 `~/.duckweed/config.json` 的 `search` 块（未连接模型时只在本次会话生效并提示）；
 - 等价命令行（脚本/行式场景）：
   - `/search` 或 `/search status`：打开上面的可视化面板；
-  - `/search provider auto|deepseek|brave|duckduckgo`；`/search key deepseek <KEY>` / `/search key brave <KEY>` / `/search key remove <服务>`；
+  - `/search provider auto|deepseek|brave|duckduckgo|fofa`；`/search key deepseek <KEY>` / `/search key brave <KEY>` / `/search key fofa <KEY>` / `/search key remove <服务>`；
   - `/search base-url <URL|reset>`；`/search test <关键词>` 用当前配置试搜一次（不需要先问模型）；
   - 写入时机：有已连接模型配置时合并写回 `config.json`（保留 `model_windows` 与 `search` 其它字段，0600 权限）；未连接模型时只在本次会话生效并提示；
-- 配置方式二（优先级更高）：环境变量 `DUCKWEED_SEARCH_PROVIDER=auto|deepseek|brave|duckduckgo` 固定或自动选择；
-  `DEEPSEEK_API_KEY` / `BRAVE_SEARCH_API_KEY` 直接提供 Key；`DUCKWEED_SEARCH_BASE_URL` 覆盖 API host（自建网关/代理时用）；
-- 指定 `provider` 但没有对应 Key 时返回配置提示；带 Key 的服务请求失败（网络、401、429）时自动回退 DuckDuckGo，并在结果首行说明原因；
+- 配置方式二（优先级更高）：环境变量 `DUCKWEED_SEARCH_PROVIDER=auto|deepseek|brave|duckduckgo|fofa` 固定或自动选择；
+  `DEEPSEEK_API_KEY` / `BRAVE_SEARCH_API_KEY` / `FOFA_API_KEY` 直接提供 Key；`DUCKWEED_SEARCH_BASE_URL` 覆盖 API host（自建网关/代理时用）；
+- `auto` 不会选择 FOFA：它只认 FOFA 查询语法，普通网页关键词会被其语法拒绝；要搜资产须显式指定 `provider=fofa`（对话里由模型传，或把 `/search provider` 固定为 `fofa`）；
+- 指定 `provider` 但没有对应 Key 时返回配置提示；带 Key 的 Web 服务请求失败（网络、401、429）时自动回退 DuckDuckGo，并在结果首行说明原因；
+  FOFA 例外：它的查询无法在通用搜索引擎上重放，失败或零结果都直接报告，不回退；
 - 结果条数由 `max_results` 控制（默认 8，上限 20）；DeepSeek 上限 50 但只取前 20 条；
-- 搜索只返回标题/链接/摘要，需要正文时再用 `web_fetch`。
+- FOFA 结果按 `link,host,ip,port,protocol,title,server,country_name,domain,os` 这些所有账户都可读的字段取回：标题行是网页标题（没有时用 host），链接行优先 `link`，非 HTTP 资产退回 `host` 或 `ip:port`；结果首行会带上「共 N 条资产」的总数；只取第 1 页（按更新时间排序），暂时没有翻页参数；
+- 搜索只返回标题/链接/摘要，需要正文时再用 `web_fetch`（FOFA 的 `ip:port` 资产不一定是 HTTP 服务，`web_fetch` 可能失败）。
 
 ### 限制与安全
 

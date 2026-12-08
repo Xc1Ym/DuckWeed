@@ -1,0 +1,368 @@
+//! FOFA provider: cyberspace asset search, not a general web index.
+//!
+//! Official API: `GET https://fofa.info/api/v1/search/all` with the `key`,
+//! `qbase64`, `fields`, `size` and `page` query parameters; see
+//! <https://fofa.info/api>. FOFA searches its own Internet asset index, so the
+//! query must use FOFA syntax (`app="Apache"`, `ip="192.0.2.0/24"`, ...);
+//! `qbase64` is the standard base64 of that query in UTF-8. The JSON response
+//! carries `error`/`errmsg` on failure and `results` as rows of strings in the
+//! order of the requested `fields`.
+//!
+//! Only fields that every account may read (the API appendix marks them 「无」)
+//! are requested: paid fields such as `lastupdatetime` or `product` would turn
+//! every query into an error on a free account.
+
+use serde_json::Value;
+
+use super::SearchResult;
+
+/// Default API host; `DUCKWEED_SEARCH_BASE_URL` can point it at a gateway.
+pub(super) const DEFAULT_BASE_URL: &str = "https://fofa.info";
+/// Environment variables holding the API key, in priority order.
+pub(super) const API_KEY_ENV: [&str; 2] = ["FOFA_API_KEY", "FOFA_KEY"];
+/// FOFA accepts up to 10,000 rows per page, but every query consumes account
+/// F points, so the tool's own result limit stays far below that.
+const MAX_COUNT: usize = 100;
+/// Requested fields, in response-column order. See the module docs.
+const FIELDS: [&str; 10] = [
+    "link",
+    "host",
+    "ip",
+    "port",
+    "protocol",
+    "title",
+    "server",
+    "country_name",
+    "domain",
+    "os",
+];
+
+/// One search response: the rows plus the total number of matching assets.
+pub(super) struct FofaSearch {
+    pub(super) results: Vec<SearchResult>,
+    /// `size` from the response: how many assets match, not how many rows.
+    pub(super) total: Option<u64>,
+}
+
+/// One asset search; `count` is clamped to the API limit.
+pub(super) async fn search(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    query: &str,
+    count: usize,
+) -> Result<FofaSearch, String> {
+    let url = format!("{}/api/v1/search/all", base_url.trim_end_matches('/'));
+    let size = count.clamp(1, MAX_COUNT).to_string();
+    let fields = FIELDS.join(",");
+    let qbase64 = base64_encode(query);
+    let response = client
+        .get(url)
+        .query(&[
+            ("key", api_key),
+            ("qbase64", qbase64.as_str()),
+            ("fields", fields.as_str()),
+            ("size", size.as_str()),
+            ("page", "1"),
+            ("r_type", "json"),
+        ])
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|error| format!("FOFA 搜索请求失败：{error}"))?;
+    let status = response.status();
+    let body = response
+        .text()
+        .await
+        .map_err(|error| format!("FOFA 搜索读取响应失败：{error}"))?;
+    if !status.is_success() {
+        return Err(status_error(status.as_u16(), &body));
+    }
+    let value: Value =
+        serde_json::from_str(&body).map_err(|error| format!("FOFA 响应不是 JSON：{error}"))?;
+    // FOFA reports most failures in a 200 response, so the body decides.
+    if value.get("error").and_then(Value::as_bool).unwrap_or(false) {
+        return Err(application_error(&value));
+    }
+    Ok(parse(&value))
+}
+
+/// Turn the API response into results.
+pub(super) fn parse(value: &Value) -> FofaSearch {
+    let total = value.get("size").and_then(Value::as_u64);
+    let mut results = Vec::new();
+    let Some(rows) = value.get("results").and_then(Value::as_array) else {
+        return FofaSearch { results, total };
+    };
+    for row in rows {
+        let Some(row) = row.as_array() else {
+            continue;
+        };
+        let field = |name: &str| {
+            FIELDS
+                .iter()
+                .position(|field| *field == name)
+                .and_then(|index| row.get(index))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+        };
+        let host = field("host");
+        let ip = field("ip");
+        if host.is_empty() && ip.is_empty() {
+            continue;
+        }
+        let port = field("port");
+        // A FOFA row may describe a non-HTTP service, so "url" falls back to
+        // the address the asset answers on when there is no web link.
+        let endpoint = match (ip.is_empty(), port.is_empty()) {
+            (false, false) => format!("{ip}:{port}"),
+            (false, true) => ip.to_string(),
+            _ => String::new(),
+        };
+        let title = [field("title"), host, ip]
+            .into_iter()
+            .find(|value| !value.is_empty())
+            .unwrap_or("FOFA")
+            .to_string();
+        let url = [field("link"), host]
+            .into_iter()
+            .find(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| endpoint.clone());
+        let mut pieces: Vec<&str> = Vec::new();
+        if !endpoint.is_empty() {
+            pieces.push(endpoint.as_str());
+        }
+        pieces.extend(
+            [
+                field("protocol"),
+                field("server"),
+                field("country_name"),
+                field("domain"),
+                field("os"),
+            ]
+            .into_iter()
+            .filter(|value| !value.is_empty()),
+        );
+        results.push(SearchResult {
+            title,
+            url,
+            snippet: pieces.join(" · "),
+        });
+    }
+    FofaSearch { results, total }
+}
+
+/// Explain a `{"error": true}` response with FOFA's own `errmsg`.
+fn application_error(value: &Value) -> String {
+    let message = value
+        .get("errmsg")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .unwrap_or("接口返回错误但没有说明原因");
+    format!("FOFA 搜索失败：{message}{}", error_hint(message))
+}
+
+/// A short reminder for the failure classes users hit most often.
+fn error_hint(message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    let mentions = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
+    if mentions(&["f点", "f 点", "fpoint", "f-point", "余额", "quota", "积分"]) {
+        "（账户 F 点不足，充值后再试）"
+    } else if mentions(&["权限", "会员", "vip", "套餐", "level", "permission", "升级"]) {
+        "（当前账户套餐不支持该字段或查询）"
+    } else if mentions(&[
+        "key",
+        "账号",
+        "认证",
+        "授权",
+        "unauthorized",
+        "auth",
+        "email",
+    ]) {
+        "（检查 FOFA_API_KEY 是否有效）"
+    } else {
+        ""
+    }
+}
+
+/// Explain a non-success status with the API's own error detail when present.
+fn status_error(status: u16, body: &str) -> String {
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("errmsg")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body.chars().take(200).collect());
+    let hint = match status {
+        401 | 403 => "（检查 FOFA_API_KEY 是否有效）",
+        429 => "（请求过于频繁或超出配额，稍后再试）",
+        _ => "",
+    };
+    format!("FOFA 搜索失败：HTTP {status}{hint} {detail}")
+}
+
+/// Encode the query as standard base64 (RFC 4648 with `=` padding), which is
+/// what FOFA expects in `qbase64`.
+fn base64_encode(text: &str) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let bits = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[(bits >> 18) as usize & 0x3f] as char);
+        out.push(ALPHABET[(bits >> 12) as usize & 0x3f] as char);
+        if chunk.len() > 1 {
+            out.push(ALPHABET[(bits >> 6) as usize & 0x3f] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(ALPHABET[bits as usize & 0x3f] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &str = r#"{
+        "error": false,
+        "consumed_fpoint": 0,
+        "size": 8555,
+        "page": 1,
+        "mode": "extended",
+        "query": "app=\"Apache\"",
+        "results": [
+            [
+                "https://example.com",
+                "example.com",
+                "203.0.113.10",
+                "443",
+                "https",
+                "Example Site",
+                "nginx",
+                "United States",
+                "example.com",
+                "Ubuntu"
+            ],
+            [
+                "",
+                "203.0.113.11:8080",
+                "203.0.113.11",
+                "8080",
+                "http",
+                "",
+                "Apache",
+                "China",
+                "",
+                "CentOS"
+            ]
+        ]
+    }"#;
+
+    #[test]
+    fn parses_rows_in_requested_field_order() {
+        let value: Value = serde_json::from_str(FIXTURE).expect("json");
+        let found = parse(&value);
+        assert_eq!(found.total, Some(8555));
+        assert_eq!(found.results.len(), 2);
+        assert_eq!(found.results[0].title, "Example Site");
+        assert_eq!(found.results[0].url, "https://example.com");
+        assert_eq!(
+            found.results[0].snippet,
+            "203.0.113.10:443 · https · nginx · United States · example.com · Ubuntu"
+        );
+        assert_eq!(found.results[1].title, "203.0.113.11:8080");
+        assert_eq!(found.results[1].url, "203.0.113.11:8080");
+        assert_eq!(
+            found.results[1].snippet,
+            "203.0.113.11:8080 · http · Apache · China · CentOS"
+        );
+    }
+
+    #[test]
+    fn an_empty_result_set_still_reports_the_total() {
+        let value = serde_json::json!({"error": false, "size": 0, "results": []});
+        let found = parse(&value);
+        assert!(found.results.is_empty());
+        assert_eq!(found.total, Some(0));
+        assert!(parse(&serde_json::json!({"error": false}))
+            .results
+            .is_empty());
+    }
+
+    #[test]
+    fn a_row_without_a_host_is_skipped() {
+        let value = serde_json::json!({
+            "error": false,
+            "size": 1,
+            "results": [["", "", "", "", "", "", "", "", "", ""]]
+        });
+        assert!(parse(&value).results.is_empty());
+    }
+
+    #[test]
+    fn application_errors_surface_errmsg_and_a_hint() {
+        let error = application_error(&serde_json::json!({
+            "error": true,
+            "errmsg": "[-401] key is invalid"
+        }));
+        assert!(error.contains("搜索失败"), "{error}");
+        assert!(error.contains("key is invalid"), "{error}");
+        assert!(error.contains("FOFA_API_KEY"), "{error}");
+
+        let quota = application_error(&serde_json::json!({
+            "error": true,
+            "errmsg": "F点余额不足"
+        }));
+        assert!(quota.contains("F 点"), "{quota}");
+
+        // The real endpoint answers an unknown key this way (HTTP 200).
+        let invalid = application_error(&serde_json::json!({
+            "error": true,
+            "errmsg": "[-700] 账号无效"
+        }));
+        assert!(invalid.contains("账号无效"), "{invalid}");
+        assert!(invalid.contains("FOFA_API_KEY"), "{invalid}");
+
+        let bare = application_error(&serde_json::json!({"error": true}));
+        assert!(bare.contains("没有说明原因"), "{bare}");
+    }
+
+    #[test]
+    fn errors_explain_the_status() {
+        let unauthorized = status_error(401, r#"{"error":true,"errmsg":"Unauthorized"}"#);
+        assert!(unauthorized.contains("HTTP 401"), "{unauthorized}");
+        assert!(unauthorized.contains("FOFA_API_KEY"), "{unauthorized}");
+        assert!(unauthorized.contains("Unauthorized"), "{unauthorized}");
+        let limited = status_error(429, "");
+        assert!(limited.contains("频繁"), "{limited}");
+    }
+
+    #[test]
+    fn encodes_queries_as_standard_base64() {
+        assert_eq!(base64_encode(""), "");
+        assert_eq!(base64_encode("a"), "YQ==");
+        assert_eq!(base64_encode("ab"), "YWI=");
+        assert_eq!(base64_encode("abc"), "YWJj");
+        assert_eq!(base64_encode(r#"app="Apache""#), "YXBwPSJBcGFjaGUi");
+        assert_eq!(
+            base64_encode(r#"title="管理""#),
+            "dGl0bGU9IueuoeeQhiI=",
+            "UTF-8 queries must be encoded byte-for-byte"
+        );
+    }
+}

@@ -44,6 +44,7 @@ pub(super) struct PendingInput {
 pub(super) enum InputTarget {
     SearchDeepSeekKey,
     SearchBraveKey,
+    SearchFofaKey,
     SearchBaseUrl,
     PluginInstall,
     MemoryAdd,
@@ -156,12 +157,16 @@ impl App {
                 "Enter 输入新 Key · d 删除".to_string(),
             ),
             (
+                format!("FOFA Key：{}", view.fofa),
+                "Enter 输入新 Key · d 删除".to_string(),
+            ),
+            (
                 format!("API 地址：{}", view.base_url),
                 "Enter 输入网关地址 · d 恢复默认".to_string(),
             ),
             (
                 "试搜一次".to_string(),
-                "Enter 用当前配置搜索「duckweed 红队」".to_string(),
+                "Enter 用当前配置试搜一次".to_string(),
             ),
             (
                 format!("配置文件：{}", view.config_path),
@@ -420,8 +425,9 @@ impl App {
                 0 => self.cycle_search_provider(),
                 1 => self.begin_input("DeepSeek API Key", InputTarget::SearchDeepSeekKey),
                 2 => self.begin_input("Brave API Key", InputTarget::SearchBraveKey),
-                3 => self.begin_input("搜索 API 网关地址", InputTarget::SearchBaseUrl),
-                4 => self.test_search(tx),
+                3 => self.begin_input("FOFA API Key", InputTarget::SearchFofaKey),
+                4 => self.begin_input("搜索 API 网关地址", InputTarget::SearchBaseUrl),
+                5 => self.test_search(tx),
                 _ => self.flash("配置文件为只读信息".to_string()),
             },
             PanelKind::Plugins => self.toggle_selected_plugin(selected, tx),
@@ -444,7 +450,8 @@ impl App {
             PanelKind::Search => match selected {
                 1 => self.set_search_key("deepseek", None),
                 2 => self.set_search_key("brave", None),
-                3 => {
+                3 => self.set_search_key("fofa", None),
+                4 => {
                     if let Err(error) =
                         self.apply_search_settings(|settings| settings.base_url = None)
                     {
@@ -521,7 +528,11 @@ impl App {
     pub(super) fn pending_input_is_secret(&self) -> bool {
         matches!(
             self.pending_input.as_ref().map(|pending| pending.target),
-            Some(InputTarget::SearchDeepSeekKey | InputTarget::SearchBraveKey)
+            Some(
+                InputTarget::SearchDeepSeekKey
+                    | InputTarget::SearchBraveKey
+                    | InputTarget::SearchFofaKey
+            )
         )
     }
 
@@ -546,6 +557,7 @@ impl App {
         match pending.target {
             InputTarget::SearchDeepSeekKey => self.set_search_key("deepseek", Some(value)),
             InputTarget::SearchBraveKey => self.set_search_key("brave", Some(value)),
+            InputTarget::SearchFofaKey => self.set_search_key("fofa", Some(value)),
             InputTarget::SearchBaseUrl => {
                 if !(value.starts_with("http://") || value.starts_with("https://")) {
                     self.flash("地址需要以 http:// 或 https:// 开头".to_string());
@@ -590,7 +602,7 @@ impl App {
     // ---- search -----------------------------------------------------------
 
     fn cycle_search_provider(&mut self) {
-        const ORDER: [&str; 4] = ["auto", "deepseek", "brave", "duckduckgo"];
+        const ORDER: [&str; 5] = ["auto", "deepseek", "brave", "duckduckgo", "fofa"];
         let current = self
             .services()
             .search
@@ -618,6 +630,7 @@ impl App {
         let result = self.apply_search_settings(|settings| match service.as_str() {
             "deepseek" => settings.deepseek_api_key = key.clone(),
             "brave" => settings.brave_api_key = key.clone(),
+            "fofa" => settings.fofa_api_key = key.clone(),
             _ => {}
         });
         if let Err(error) = result {
@@ -635,7 +648,10 @@ impl App {
         let tx = tx.clone();
         self.flash("正在试搜…".to_string());
         tokio::spawn(async move {
-            let args = serde_json::json!({ "query": "duckweed 红队", "max_results": 5 });
+            let args = serde_json::json!({
+                "query": websearch::sample_query(&settings),
+                "max_results": 5
+            });
             let output = websearch::run(&args, &settings).await;
             let _ = tx.send(AppMsg::SearchTest(output)).await;
         });
