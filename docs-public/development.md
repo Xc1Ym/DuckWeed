@@ -12,7 +12,10 @@ cargo test --all --locked
 bash scripts/check-arch.sh
 ```
 
-CI 在 push 到 `main` 与 PR 时跑上述检查（`.github/workflows/ci.yml`）；
+CI 在 push 到 `main` 与 PR 时跑上述检查（`.github/workflows/ci.yml`）：Linux 上跑格式化、
+架构护栏、clippy 与全部测试，macOS 上跑 clippy 与全部测试（格式化与架构检查与操作系统无关，
+只在 Linux 上执行一次），Windows 上只跑 clippy（Windows 专有模块只有在该平台才会被编译，
+而工具测试依赖 bash，不在 Windows 上运行）。
 打 `v<版本号>` 形式的 tag（如 `v0.1.4`）会触发 `release.yml`，生成 GitHub Release 与三平台二进制。
 
 ## 发版
