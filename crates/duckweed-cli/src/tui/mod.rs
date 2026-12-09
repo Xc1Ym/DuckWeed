@@ -55,8 +55,10 @@ mod session_ui;
 mod settings;
 mod setup;
 mod skills_mcp;
+mod status;
 mod subagents;
 mod trust_prompt;
+mod wt_settings;
 
 #[cfg(test)]
 mod tests;
@@ -418,6 +420,10 @@ pub async fn run(
     limits: duckweed_core::app::services::Limits,
 ) -> Result<()> {
     let mut app = App::with_limits(partial, limits)?;
+    #[cfg(windows)]
+    if wt_settings::ensure_taskbar_bell() {
+        app.flash("已开启 Windows Terminal 任务栏闪烁（新标签页生效）".to_string());
+    }
     let (tx, mut rx) = mpsc::channel(256);
 
     // A SessionStart hook may inject context for the first prompt. It runs off
@@ -545,6 +551,14 @@ pub async fn run(
     Ok(())
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        // The tab status is terminal state, not process state: clear it even
+        // when the session ends through an error path.
+        self.terminal_status.reset();
+    }
+}
+
 struct TerminalGuard;
 
 impl TerminalGuard {
@@ -627,6 +641,8 @@ struct App {
     approval_queue: std::collections::VecDeque<PendingApproval>,
     /// Scroll offset inside the approval panel (long commands need it).
     approval_scroll: u16,
+    /// Terminal tab/title status: the in-terminal "waiting on you" signal.
+    terminal_status: status::StatusLine,
     /// Messages typed while a run was busy; delivered before the next request.
     queued: Vec<String>,
     /// A submitted prompt is waiting for its UserPromptSubmit hooks; a second
@@ -959,6 +975,7 @@ impl App {
             session_start_pending: false,
             approval_queue: std::collections::VecDeque::new(),
             approval_scroll: 0,
+            terminal_status: status::StatusLine::new("Duckweed"),
             queued: Vec::new(),
             round_assistant: None,
             committed_assistant_this_run: false,
@@ -1171,6 +1188,28 @@ impl App {
         self.auto_scroll = true;
     }
 
+    /// What the terminal should show for the current session.
+    ///
+    /// A pending decision outranks work that is still running: the tab must say
+    /// "waiting on you" even when a sub-agent or compaction is active.
+    pub(super) fn session_status(&self) -> status::SessionStatus {
+        if self.pending_approval.is_some()
+            || !self.approval_queue.is_empty()
+            || self.plan_offer.is_some()
+            || self.trust_prompt.is_some()
+        {
+            status::SessionStatus::Waiting
+        } else if self.session.is_streaming()
+            || self.session.is_compacting()
+            || self.tool_started.is_some()
+            || self.running_subagents() > 0
+        {
+            status::SessionStatus::Busy
+        } else {
+            status::SessionStatus::Idle
+        }
+    }
+
     fn on_tick(&mut self) {
         let fetching = self
             .setup
@@ -1196,6 +1235,9 @@ impl App {
         if let Some(reason) = self.auto_compact_reason() {
             self.start_compact(reason);
         }
+        // The terminal tab/title is the notification channel: publish the
+        // state only when it changes.
+        self.terminal_status.update(self.session_status());
     }
 
     /// Pick up `notifications/tools/list_changed` from any connected server.

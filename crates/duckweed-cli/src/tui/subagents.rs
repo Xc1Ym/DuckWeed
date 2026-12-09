@@ -113,8 +113,7 @@ impl App {
     /// queue and make finished children read-only (they stay visible for
     /// review until the next run starts).
     pub(super) fn clear_subagents(&mut self) {
-        self.approval_queue.clear();
-        self.pending_approval = None;
+        self.clear_approvals();
         for entry in &mut self.subagents {
             if entry.running() {
                 entry.status = "已结束".to_string();

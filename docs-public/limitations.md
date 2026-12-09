@@ -3,6 +3,7 @@
 - 没有图、平台与 Web；单条消息最多 500 轮工具调用（压缩只影响发给模型的历史视图，界面仍保留原文）
 - `web_search` 的 DeepSeek/Brave/FOFA 后端需要 API Key（`DEEPSEEK_API_KEY` / `BRAVE_SEARCH_API_KEY` / `FOFA_API_KEY`）；未配置时只能用 DuckDuckGo 公开页面，可能被限流。FOFA 是网络空间资产搜索引擎，查询须用 FOFA 语法，每次查询会消耗账户 F 点，且响应必须按默认的数组行解析（`r_type=json` 会返回字段对象行，Duckweed 会明确报格式错误而不是误报 0 条）。FOFA 的请求、解析与错误路径已用真实账号对真实端点验证；DeepSeek、Brave 仍为本地 mock 验证，未对真实端点联调
 - TUI 的真实终端交互需要在本地终端验证（当前开发沙箱无法分配 pty）；渲染与输入编辑有单元测试
+- 终端状态提醒（iTerm2 OSC 21337 / OSC 7501）没有显示回执：终端不支持时只显示标题标记；`tmux` 未开 `allow-passthrough` 时状态序列会被丢弃（标题仍生效，隐藏 pane 需要 `all`）；标题改写会覆盖 shell 设置的窗口标题，退出时恢复为 `Duckweed`。Apple Terminal 没有状态点/角标协议，只能靠标题红点和终端铃；如果描述文件里 Audible bell、Visual bell、Bounce dock icon 都没开，终端本身不会有任何反应。iTerm2 标签状态、OSC 7501 支持的终端和 Windows Terminal 未在真实终端/机器上逐项验收。Windows Terminal 的 `bellStyle` 默认是 `audible`，要闪任务栏需改成 `taskbar`/`all`；DuckWeed 只会在 `WT_SESSION` 会话中、且 `profiles.defaults` 没有显式 `bellStyle` 时自动追加（备份为 `settings.json.duckweed.bak`），已有显式值（包括单个 profile 的覆盖）、只读文件或非标准安装路径下不会改；应用设置后需要新开 Windows Terminal 标签页/重启终端。conhost 只有响铃和标题，没有任务栏闪烁
 - Responses / Anthropic 的请求格式按官方文档实现，并用 mock 验证；真实端点如遇字段差异需按实际返回调整
 - 条目耗时只在本次运行内显示，不写入会话文件，`/resume` 恢复后不再显示（工具折叠行里的「· 1.2 秒」是保存的）
 - 上下文窗口依赖配置或超窗错误学习；都拿不到时按 1M 兜底，模型没有返回 usage 时按字符启发式估算，二者都可能让压缩点偏移
