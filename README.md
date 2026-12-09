@@ -97,32 +97,20 @@ python3 scripts/mock_sse_server.py &
 
 ```mermaid
 flowchart LR
-    subgraph frontends["前端"]
-        direction TB
-        cli["duckweed-cli"]
-        web["duckweed-web<br/>（规划中）"]
-    end
-
-    subgraph core["duckweed-core"]
-        app["app"]
-        agent["agent"]
-        session["session"]
-        tools["tools"]
-        ext["技能 · Hooks · 插件 · 记忆 · MCP"]
-    end
-
-    llm["harness-llm"]
-
-    frontends --> core
-    core --> llm
+    TUI["本地 CLI / TUI"] --> Core["duckweed-core"]
+    TUI --> Local[("本地配置与会话文件")]
+    Web["Vue Web"] -->|REST + SSE| API["Axum 平台服务"]
+    API --> Core
+    API --> PG[("PostgreSQL")]
+    Core --> LLM["harness-llm"]
 
     classDef crate fill:#F2FAF1,stroke:#63BD55,stroke-width:1.5px,color:#1f2328
     classDef planned fill:#FFFFFF,stroke:#9AA7B4,stroke-width:1.5px,stroke-dasharray:4 3,color:#59636e
-    class cli,core,llm crate
-    class web planned
+    class TUI,Core,LLM,Local crate
+    class Web,API,PG planned
 ```
 
-依赖方向单向：`duckweed-cli` / `duckweed-web` → `duckweed-core` → `harness-llm`，业务规则与状态都在引擎里。
+本地 CLI / TUI 直接驱动 `duckweed-core`，配置与会话写本地文件；Vue Web 通过 REST + SSE 调用 Axum 平台服务，平台服务复用同一个引擎并把数据存进 PostgreSQL。依赖方向单向：入口层只依赖 `duckweed-core`，`duckweed-core` 只依赖 `harness-llm`，业务规则与状态都在引擎里。虚线框为规划中的 Web 与平台组件。
 
 ## 开发与验证
 
