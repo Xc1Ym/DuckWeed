@@ -420,7 +420,8 @@ Duckweed 是 **MCP 客户端**：会话启动后在后台连接配置好的服�
     （或 settings.json 的 `"bellStyle": ["taskbar"]`）后，后台时会闪任务栏按钮。conhost 只会响铃/改标题。
   - **Windows Terminal 自动配置**：在 Windows Terminal 会话（`WT_SESSION` 存在）中首次启动时，如果
     `profiles.defaults` 没有显式 `bellStyle`，DuckWeed 会写入 `"bellStyle": ["audible", "taskbar"]`，
-    原文件备份为 `settings.json.duckweed.bak`；已有显式设置时不改。`DUCKWEED_WT_SETTINGS=off` 可关闭。
+    原文件备份为 `settings.json.duckweed.bak`；已有 `defaults.bellStyle` 显式设置时不改，单个 profile 自己的
+    `bellStyle` 覆盖仍然优先（不会被扫描或修改）。`DUCKWEED_WT_SETTINGS=off` 可关闭。
 - **状态优先级**：审批、计划确认、项目信任对话框 > 运行中的模型/压缩/工具/子代理 > 空闲；待审批队列清空后自动恢复。
 - **tmux**：OSC 7501 和 OSC 21337 需要 `set -g allow-passthrough on`（隐藏 pane 需要 `all`，tmux 3.4+）；
   标题由 tmux 自己处理，不依赖 passthrough。

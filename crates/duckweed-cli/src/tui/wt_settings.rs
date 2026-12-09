@@ -6,10 +6,12 @@
 //! what makes the tab/taskbar react when an approval is waiting.
 //!
 //! The edit is deliberately narrow:
+//! - the whole file must be valid JSONC; malformed files are never touched;
 //! - only `profiles.defaults`, never a specific profile;
 //! - only when `bellStyle` is absent, so an explicit user choice is preserved;
-//! - the file is JSONC (comments and trailing commas), so the patch is applied
-//!   textually and never reserialized;
+//! - the new member is appended at the end of the object, so comments stay
+//!   attached to the fields they describe;
+//! - the file is edited textually and never reserialized;
 //! - the original is backed up to `settings.json.duckweed.bak`.
 //!
 //! `DUCKWEED_WT_SETTINGS=off` (also `0`/`false`/`no`) disables the patch.
@@ -102,10 +104,20 @@ fn disabled() -> bool {
 /// JSONC-aware textual patch, kept platform-independent so it is unit-tested.
 #[cfg(any(windows, test))]
 mod imp {
+    /// A JSONC nesting limit; real settings files are far below this.
+    const MAX_DEPTH: usize = 128;
+
     /// Insert `bellStyle` into `profiles.defaults`, or add the `defaults`
     /// object when the profile block does not have one yet.
+    ///
+    /// Returns `None` for anything that is not a well-formed JSONC object with
+    /// a `profiles` object, or when `defaults.bellStyle` is already present.
     pub(super) fn patch_settings(text: &str) -> Option<String> {
-        let (root_open, root_close) = object_span(text, 0)?;
+        if !valid_jsonc(text) {
+            return None;
+        }
+        let root_start = root_start(text);
+        let (root_open, root_close) = object_span(text, root_start)?;
         let profiles = value_start_of_key(text, root_open + 1, root_close, "profiles")?;
         let (profiles_open, profiles_close) = object_span(text, profiles)?;
 
@@ -125,6 +137,150 @@ mod imp {
                 r#""defaults": { "bellStyle": ["audible", "taskbar"] }"#,
             )
         }
+    }
+
+    fn root_start(text: &str) -> usize {
+        if text.as_bytes().starts_with(&[0xEF, 0xBB, 0xBF]) {
+            3
+        } else {
+            0
+        }
+    }
+
+    /// Parse the whole document as JSONC with comments and trailing commas.
+    fn valid_jsonc(text: &str) -> bool {
+        let bytes = text.as_bytes();
+        let Some(end) = parse_value(text, root_start(text), 0) else {
+            return false;
+        };
+        skip_ws_comments(bytes, end, bytes.len()) == bytes.len()
+    }
+
+    fn parse_value(text: &str, start: usize, depth: usize) -> Option<usize> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let i = skip_ws_comments(bytes, start, len);
+        if i >= len {
+            return None;
+        }
+        match bytes[i] {
+            b'{' => parse_object(text, i, depth),
+            b'[' => parse_array(text, i, depth),
+            b'"' => string_end(bytes, i, len),
+            b't' => parse_literal(text, i, "true"),
+            b'f' => parse_literal(text, i, "false"),
+            b'n' => parse_literal(text, i, "null"),
+            b'-' | b'0'..=b'9' => parse_number(bytes, i),
+            _ => None,
+        }
+    }
+
+    fn parse_object(text: &str, open: usize, depth: usize) -> Option<usize> {
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let mut i = skip_ws_comments(bytes, open + 1, len);
+        if i < len && bytes[i] == b'}' {
+            return Some(i + 1);
+        }
+        loop {
+            i = skip_ws_comments(bytes, i, len);
+            if i >= len || bytes[i] != b'"' {
+                return None;
+            }
+            i = string_end(bytes, i, len)?;
+            i = skip_ws_comments(bytes, i, len);
+            if i >= len || bytes[i] != b':' {
+                return None;
+            }
+            i = parse_value(text, i + 1, depth + 1)?;
+            i = skip_ws_comments(bytes, i, len);
+            if i >= len {
+                return None;
+            }
+            match bytes[i] {
+                b',' => {
+                    i = skip_ws_comments(bytes, i + 1, len);
+                    if i < len && bytes[i] == b'}' {
+                        return Some(i + 1);
+                    }
+                }
+                b'}' => return Some(i + 1),
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_array(text: &str, open: usize, depth: usize) -> Option<usize> {
+        let bytes = text.as_bytes();
+        let len = bytes.len();
+        let mut i = skip_ws_comments(bytes, open + 1, len);
+        if i < len && bytes[i] == b']' {
+            return Some(i + 1);
+        }
+        loop {
+            i = parse_value(text, i, depth + 1)?;
+            i = skip_ws_comments(bytes, i, len);
+            if i >= len {
+                return None;
+            }
+            match bytes[i] {
+                b',' => {
+                    i = skip_ws_comments(bytes, i + 1, len);
+                    if i < len && bytes[i] == b']' {
+                        return Some(i + 1);
+                    }
+                }
+                b']' => return Some(i + 1),
+                _ => return None,
+            }
+        }
+    }
+
+    fn parse_literal(text: &str, start: usize, literal: &str) -> Option<usize> {
+        text[start..]
+            .starts_with(literal)
+            .then_some(start + literal.len())
+    }
+
+    fn parse_number(bytes: &[u8], mut i: usize) -> Option<usize> {
+        if bytes.get(i) == Some(&b'-') {
+            i += 1;
+        }
+        match bytes.get(i).copied()? {
+            b'0' => i += 1,
+            b'1'..=b'9' => {
+                i += 1;
+                while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                    i += 1;
+                }
+            }
+            _ => return None,
+        }
+        if bytes.get(i) == Some(&b'.') {
+            i += 1;
+            if !bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                return None;
+            }
+            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+        }
+        if matches!(bytes.get(i), Some(b'e' | b'E')) {
+            i += 1;
+            if matches!(bytes.get(i), Some(b'+' | b'-')) {
+                i += 1;
+            }
+            if !bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                return None;
+            }
+            while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+        }
+        Some(i)
     }
 
     /// Byte position just after the colon of `key` at the top level of the
@@ -214,10 +370,46 @@ mod imp {
         None
     }
 
-    /// Insert one member at the start of an object without reserializing it.
-    fn insert_entry(text: &str, open: usize, close: usize, entry: &str) -> Option<String> {
+    /// Whether the object has members, the end of its last value, and whether
+    /// that value is followed by a trailing comma.
+    fn object_members(text: &str, open: usize, close: usize) -> Option<(bool, usize, bool)> {
         let bytes = text.as_bytes();
-        let content = skip_ws_comments(bytes, open + 1, close);
+        let mut i = skip_ws_comments(bytes, open + 1, close);
+        if i >= close {
+            return Some((false, 0, false));
+        }
+        loop {
+            i = skip_ws_comments(bytes, i, close);
+            if i >= close || bytes[i] != b'"' {
+                return None;
+            }
+            i = string_end(bytes, i, close)?;
+            i = skip_ws_comments(bytes, i, close);
+            if i >= close || bytes[i] != b':' {
+                return None;
+            }
+            let end = parse_value(text, i + 1, 0)?;
+            if end > close {
+                return None;
+            }
+            i = skip_ws_comments(bytes, end, close);
+            if i >= close {
+                return Some((true, end, false));
+            }
+            if bytes[i] != b',' {
+                return None;
+            }
+            let next = skip_ws_comments(bytes, i + 1, close);
+            if next >= close {
+                return Some((true, end, true));
+            }
+            i = next;
+        }
+    }
+
+    /// Append one member to an object, preserving comments and formatting.
+    fn insert_entry(text: &str, open: usize, close: usize, entry: &str) -> Option<String> {
+        let (has_members, last_value_end, trailing_comma) = object_members(text, open, close)?;
         let line_start = text[..open].rfind('\n').map_or(0, |index| index + 1);
         let indent: String = text[line_start..open]
             .chars()
@@ -226,25 +418,35 @@ mod imp {
         let inner = format!("{indent}    ");
 
         let mut out = String::with_capacity(text.len() + entry.len() + 16);
-        if content >= close {
-            // An empty object (or whitespace only). Comments would be removed
-            // by a rewrite, so leave those files alone.
-            if text[open + 1..close].contains("//") || text[open + 1..close].contains("/*") {
-                return None;
+        match (has_members, trailing_comma) {
+            (false, _) => {
+                // Empty or comments-only object: keep comments where they are
+                // and add the member before the closing brace.
+                out.push_str(&text[..close]);
+                out.push('\n');
+                out.push_str(&inner);
+                out.push_str(entry);
+                out.push('\n');
+                out.push_str(&indent);
+                out.push_str(&text[close..]);
             }
-            out.push_str(&text[..=open]);
-            out.push('\n');
-            out.push_str(&inner);
-            out.push_str(entry);
-            out.push('\n');
-            out.push_str(&indent);
-            out.push_str(&text[close..]);
-        } else {
-            out.push_str(&text[..content]);
-            out.push_str(entry);
-            out.push_str(",\n");
-            out.push_str(&inner);
-            out.push_str(&text[content..]);
+            (true, true) => {
+                out.push_str(&text[..close]);
+                out.push('\n');
+                out.push_str(&inner);
+                out.push_str(entry);
+                out.push('\n');
+                out.push_str(&indent);
+                out.push_str(&text[close..]);
+            }
+            (true, false) => {
+                let position = last_value_end;
+                out.push_str(&text[..position]);
+                out.push_str(",\n");
+                out.push_str(&inner);
+                out.push_str(entry);
+                out.push_str(&text[position..]);
+            }
         }
         Some(out)
     }
@@ -307,14 +509,17 @@ mod tests {
     }
 }"#;
         let patched = patch_settings(text).expect("patched");
-        assert!(patched.contains(r#""bellStyle": ["audible", "taskbar"],"#));
+        assert!(patched.contains(r#""bellStyle": ["audible", "taskbar"]"#));
         assert!(patched.contains("// Windows Terminal settings"));
         assert!(patched.contains(r#""fontSize": 12"#));
-        // The new member must stay inside defaults.
         let defaults = patched.find("\"defaults\"").expect("defaults");
+        let font = patched.find("\"fontSize\"").expect("fontSize");
         let bell = patched.find("\"bellStyle\"").expect("bellStyle");
         let list = patched.find("\"list\"").expect("list");
-        assert!(defaults < bell && bell < list, "{patched}");
+        assert!(
+            defaults < font && font < bell && bell < list,
+            "the new member goes after the existing field:\n{patched}"
+        );
     }
 
     #[test]
@@ -349,6 +554,14 @@ mod tests {
     }
 
     #[test]
+    fn rejects_malformed_jsonc_anywhere() {
+        assert!(patch_settings(r#"{"profiles":{"defaults":{}},"broken":[}"#).is_none());
+        assert!(patch_settings(r#"{"profiles":{"defaults":{}}} trailing"#).is_none());
+        assert!(patch_settings(r#"{"profiles":{"defaults":{}},"list":[,]}"#).is_none());
+        assert!(patch_settings(r#"{"profiles":{"defaults":{}},"x":01}"#).is_none());
+    }
+
+    #[test]
     fn handles_an_empty_defaults_object() {
         let text = r#"{
     "profiles": {
@@ -359,5 +572,37 @@ mod tests {
         let patched = patch_settings(text).expect("patched");
         assert!(patched.contains("\"bellStyle\": [\"audible\", \"taskbar\"]\n"));
         assert!(patched.contains("\"list\": []"));
+    }
+
+    #[test]
+    fn comments_only_defaults_keep_their_comments() {
+        let text = r#"{
+    "profiles": {
+        "defaults": {
+            // no defaults yet
+        },
+        "list": []
+    }
+}"#;
+        let patched = patch_settings(text).expect("patched");
+        assert!(patched.contains("// no defaults yet"));
+        assert!(patched.contains(r#""bellStyle": ["audible", "taskbar"]"#));
+    }
+
+    #[test]
+    fn accepts_comments_and_trailing_commas_in_the_whole_file() {
+        let text = r#"{
+    // top
+    "profiles": {
+        "defaults": {
+            "fontSize": 12,
+        },
+        "list": [
+            {"name": "PowerShell"},
+        ],
+    },
+}"#;
+        let patched = patch_settings(text).expect("patched");
+        assert!(patched.contains(r#""bellStyle": ["audible", "taskbar"]"#));
     }
 }
