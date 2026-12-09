@@ -150,10 +150,58 @@ mod imp {
     /// Parse the whole document as JSONC with comments and trailing commas.
     fn valid_jsonc(text: &str) -> bool {
         let bytes = text.as_bytes();
+        if unclosed_block_comment(bytes) {
+            return false;
+        }
         let Some(end) = parse_value(text, root_start(text), 0) else {
             return false;
         };
         skip_ws_comments(bytes, end, bytes.len()) == bytes.len()
+    }
+
+    /// A `/*` without its closing `*/` is not a comment the terminal parser
+    /// would accept; treat the whole file as malformed instead of editing it.
+    fn unclosed_block_comment(bytes: &[u8]) -> bool {
+        let len = bytes.len();
+        let mut i = 0;
+        let mut in_string = false;
+        while i < len {
+            if in_string {
+                match bytes[i] {
+                    b'\\' => i += 2,
+                    b'"' => {
+                        in_string = false;
+                        i += 1;
+                    }
+                    _ => i += 1,
+                }
+                continue;
+            }
+            match bytes[i] {
+                b'"' => {
+                    in_string = true;
+                    i += 1;
+                }
+                b'/' if i + 1 < len && bytes[i + 1] == b'*' => {
+                    i += 2;
+                    while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                        i += 1;
+                    }
+                    if i + 1 >= len {
+                        return true;
+                    }
+                    i += 2;
+                }
+                b'/' if i + 1 < len && bytes[i + 1] == b'/' => {
+                    i += 2;
+                    while i < len && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        false
     }
 
     fn parse_value(text: &str, start: usize, depth: usize) -> Option<usize> {
@@ -312,7 +360,7 @@ mod imp {
                 }
                 b'"' if depth == 0 && expects_key => {
                     let key_end = string_end(bytes, i, end)?;
-                    let name = &text[i + 1..key_end - 1];
+                    let name = decode_key(text, i, key_end)?;
                     let after = skip_ws_comments(bytes, key_end, end);
                     if after < end && bytes[after] == b':' {
                         if name == key {
@@ -415,37 +463,45 @@ mod imp {
             .chars()
             .take_while(|ch| *ch == ' ' || *ch == '\t')
             .collect();
-        let inner = format!("{indent}    ");
+        let indent_unit = if indent.contains('\t') { "\t" } else { "    " };
+        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let inner = format!("{indent}{indent_unit}");
 
         let mut out = String::with_capacity(text.len() + entry.len() + 16);
         match (has_members, trailing_comma) {
-            (false, _) => {
-                // Empty or comments-only object: keep comments where they are
-                // and add the member before the closing brace.
+            (false, _) | (true, true) => {
+                // Empty/comments-only object or a trailing comma already
+                // separates the members: add the new member before the brace.
                 out.push_str(&text[..close]);
-                out.push('\n');
+                out.push_str(newline);
                 out.push_str(&inner);
                 out.push_str(entry);
-                out.push('\n');
-                out.push_str(&indent);
-                out.push_str(&text[close..]);
-            }
-            (true, true) => {
-                out.push_str(&text[..close]);
-                out.push('\n');
-                out.push_str(&inner);
-                out.push_str(entry);
-                out.push('\n');
+                out.push_str(newline);
                 out.push_str(&indent);
                 out.push_str(&text[close..]);
             }
             (true, false) => {
                 let position = last_value_end;
+                let tail = &text[position..close];
+                let has_comment = tail.contains("//") || tail.contains("/*");
                 out.push_str(&text[..position]);
-                out.push_str(",\n");
-                out.push_str(&inner);
-                out.push_str(entry);
-                out.push_str(&text[position..]);
+                out.push(',');
+                if has_comment {
+                    // Keep a comment on the last member's line attached to that
+                    // member, and append the new member after the comment.
+                    out.push_str(&text[position..close]);
+                    out.push_str(newline);
+                    out.push_str(&inner);
+                    out.push_str(entry);
+                    out.push_str(newline);
+                    out.push_str(&indent);
+                    out.push_str(&text[close..]);
+                } else {
+                    out.push_str(newline);
+                    out.push_str(&inner);
+                    out.push_str(entry);
+                    out.push_str(&text[position..]);
+                }
             }
         }
         Some(out)
@@ -483,12 +539,66 @@ mod imp {
         i += 1;
         while i < end {
             match bytes[i] {
-                b'\\' => i += 2,
+                b'\\' => {
+                    i += 1;
+                    match bytes.get(i)? {
+                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => i += 1,
+                        b'u' => {
+                            let hex = bytes.get(i + 1..i + 5)?;
+                            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                                return None;
+                            }
+                            i += 5;
+                        }
+                        _ => return None,
+                    }
+                }
                 b'"' => return Some(i + 1),
+                0x00..=0x1f => return None,
                 _ => i += 1,
             }
         }
         None
+    }
+
+    /// Decode a JSON string used as an object key, so an escaped spelling of
+    /// `bellStyle` (or `profiles`) cannot slip past the check.
+    fn decode_key(text: &str, start: usize, end: usize) -> Option<String> {
+        let raw = text.get(start + 1..end.checked_sub(1)?)?;
+        if !raw.contains('\\') {
+            return Some(raw.to_string());
+        }
+        let bytes = raw.as_bytes();
+        let mut out = String::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != b'\\' {
+                let ch = raw[i..].chars().next()?;
+                out.push(ch);
+                i += ch.len_utf8();
+                continue;
+            }
+            i += 1;
+            match *bytes.get(i)? {
+                b'"' => out.push('"'),
+                b'\\' => out.push('\\'),
+                b'/' => out.push('/'),
+                b'b' => out.push('\u{8}'),
+                b'f' => out.push('\u{c}'),
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                b'u' => {
+                    let hex = raw.get(i + 1..i + 5)?;
+                    let value = u16::from_str_radix(hex, 16).ok()?;
+                    out.push(char::from_u32(value as u32)?);
+                    i += 4;
+                }
+                _ => return None,
+            }
+            i += 1;
+        }
+        Some(out)
     }
 }
 
@@ -587,6 +697,45 @@ mod tests {
         let patched = patch_settings(text).expect("patched");
         assert!(patched.contains("// no defaults yet"));
         assert!(patched.contains(r#""bellStyle": ["audible", "taskbar"]"#));
+    }
+
+    #[test]
+    fn rejects_invalid_escapes_and_unclosed_block_comments() {
+        assert!(patch_settings(r#"{"profiles":{"defaults":{"x":"\q"}}}"#).is_none());
+        assert!(patch_settings(r#"{"profiles":{"defaults":{"x":1}}}/*"#).is_none());
+        assert!(patch_settings("{\"profiles\":{\"defaults\":{\"x\":\"\u{1}\"}}}").is_none());
+    }
+
+    #[test]
+    fn escaped_bell_style_key_blocks_the_patch() {
+        let text = r#"{"profiles":{"defaults":{"bell\u0053tyle":"none"}}}"#;
+        assert!(patch_settings(text).is_none());
+    }
+
+    #[test]
+    fn escaped_profiles_key_is_still_found() {
+        let text = r#"{"profil\u0065s":{"defaults":{}}}"#;
+        let patched = patch_settings(text).expect("patched");
+        assert!(patched.contains(r#""bellStyle": ["audible", "taskbar"]"#));
+    }
+
+    #[test]
+    fn a_comment_after_the_last_field_stays_with_that_field() {
+        let text = r#"{
+    "profiles": {
+        "defaults": {
+            "fontSize": 12 // font setting
+        }
+    }
+}"#;
+        let patched = patch_settings(text).expect("patched");
+        let font = patched.find("\"fontSize\"").expect("fontSize");
+        let comment = patched.find("// font setting").expect("comment");
+        let bell = patched.find("\"bellStyle\"").expect("bellStyle");
+        assert!(
+            font < comment && comment < bell,
+            "the comment must stay on the fontSize line:\n{patched}"
+        );
     }
 
     #[test]
