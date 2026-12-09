@@ -16,8 +16,10 @@
 //!
 //! `DUCKWEED_WT_SETTINGS=off` (also `0`/`false`/`no`) disables the patch.
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use std::fs;
+#[cfg(any(windows, test))]
+use std::path::Path;
 #[cfg(windows)]
 use std::path::PathBuf;
 
@@ -31,7 +33,10 @@ const BELL_STYLE: &str = r#""bellStyle": ["audible", "taskbar"]"#;
 /// silent: a broken or read-only settings file must not stop DuckWeed.
 #[cfg(windows)]
 pub(super) fn ensure_taskbar_bell() -> bool {
-    if disabled() || std::env::var_os("WT_SESSION").is_none() {
+    if !patch_enabled(
+        std::env::var_os("WT_SESSION").is_some(),
+        std::env::var("DUCKWEED_WT_SETTINGS").ok().as_deref(),
+    ) {
         return false;
     }
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
@@ -50,32 +55,56 @@ pub(super) fn ensure_taskbar_bell() -> bool {
 
     let mut patched = false;
     for path in candidates {
-        if !path.is_file() {
-            continue;
+        if patch_file(&path) {
+            patched = true;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let Some(updated) = imp::patch_settings(&text) else {
-            continue;
-        };
-        // Keep the first pre-DuckWeed file. Re-running after the setting is
-        // present is a no-op, so the backup is never rewritten.
-        let backup = path.with_file_name("settings.json.duckweed.bak");
-        if !backup.exists() && fs::copy(&path, &backup).is_err() {
-            // Never edit a settings file we could not back up first.
-            continue;
-        }
-        if !write_atomically(&path, &updated) {
-            continue;
-        }
-        patched = true;
     }
     patched
 }
 
-#[cfg(windows)]
-fn write_atomically(path: &std::path::Path, contents: &str) -> bool {
+/// Whether an automatic settings edit is allowed.
+///
+/// Only a Windows Terminal session does this, and `DUCKWEED_WT_SETTINGS=off`
+/// (also `0`/`false`/`no`) opts out.
+#[cfg(any(windows, test))]
+fn patch_enabled(wt_session: bool, opt_out: Option<&str>) -> bool {
+    if !wt_session {
+        return false;
+    }
+    let opted_out = opt_out
+        .map(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            matches!(value.as_str(), "off" | "0" | "false" | "no")
+        })
+        .unwrap_or(false);
+    !opted_out
+}
+
+/// Patch one settings file, backing it up first.
+///
+/// Returns false for a missing file, a file that cannot be read or backed up,
+/// a file that is already configured, a malformed file, or a failed atomic
+/// replace. The original is left untouched in every failure case.
+#[cfg(any(windows, test))]
+fn patch_file(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Some(updated) = imp::patch_settings(&text) else {
+        return false;
+    };
+    // Keep the first pre-DuckWeed file. Re-running after the setting is
+    // present is a no-op, so the backup is never rewritten.
+    let backup = path.with_file_name("settings.json.duckweed.bak");
+    if !backup.is_file() && fs::copy(path, &backup).is_err() {
+        // Never edit a settings file we could not back up first.
+        return false;
+    }
+    write_atomically(path, &updated)
+}
+
+#[cfg(any(windows, test))]
+fn write_atomically(path: &Path, contents: &str) -> bool {
     let temp = path.with_file_name("settings.json.duckweed.tmp");
     if fs::write(&temp, contents).is_err() {
         let _ = fs::remove_file(&temp);
@@ -88,17 +117,6 @@ fn write_atomically(path: &std::path::Path, contents: &str) -> bool {
             false
         }
     }
-}
-
-#[cfg(windows)]
-fn disabled() -> bool {
-    std::env::var("DUCKWEED_WT_SETTINGS")
-        .ok()
-        .map(|value| {
-            let value = value.trim().to_ascii_lowercase();
-            matches!(value.as_str(), "off" | "0" | "false" | "no")
-        })
-        .unwrap_or(false)
 }
 
 /// JSONC-aware textual patch, kept platform-independent so it is unit-tested.
@@ -605,6 +623,19 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::imp::patch_settings;
+    use super::{patch_enabled, patch_file};
+
+    use std::fs;
+    use std::path::PathBuf;
+
+    const SETTINGS: &str = "{\n    \"profiles\": {\n        \"defaults\": {\n            \"fontSize\": 12\n        }\n    }\n}\n";
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("duckweed-wt-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
 
     #[test]
     fn adds_taskbar_to_the_existing_defaults_object() {
@@ -736,6 +767,113 @@ mod tests {
             font < comment && comment < bell,
             "the comment must stay on the fontSize line:\n{patched}"
         );
+    }
+
+    #[test]
+    fn rejects_malformed_unicode_escapes() {
+        assert!(patch_settings(r#"{"profiles":{"defaults":{"x":"\u12G4"}}}"#).is_none());
+        assert!(patch_settings(r#"{"profiles":{"defaults":{"x":"\u12"}}}"#).is_none());
+    }
+
+    #[test]
+    fn preserves_crlf_line_endings() {
+        let text = "{\r\n    \"profiles\": {\r\n        \"defaults\": {\r\n            \"fontSize\": 12\r\n        }\r\n    }\r\n}\r\n";
+        let patched = patch_settings(text).expect("patched");
+        assert!(patched.contains("\r\n"));
+        assert_eq!(
+            patched.matches('\n').count(),
+            patched.matches("\r\n").count(),
+            "no bare LF may be introduced: {patched:?}"
+        );
+    }
+
+    #[test]
+    fn uses_tabs_for_tab_indented_files() {
+        let text =
+            "{\n\t\"profiles\": {\n\t\t\"defaults\": {\n\t\t\t\"fontSize\": 12\n\t\t}\n\t}\n}\n";
+        let patched = patch_settings(text).expect("patched");
+        assert!(
+            patched.contains("\n\t\t\t\"bellStyle\""),
+            "the new member must be tab-indented: {patched:?}"
+        );
+    }
+
+    #[test]
+    fn wt_session_and_opt_out_gate_the_patch() {
+        assert!(patch_enabled(true, None));
+        assert!(patch_enabled(true, Some("auto")));
+        assert!(!patch_enabled(false, None));
+        for value in ["off", "0", "false", "no", " OFF "] {
+            assert!(!patch_enabled(true, Some(value)), "{value}");
+        }
+    }
+
+    #[test]
+    fn patch_file_writes_a_backup_and_is_idempotent() {
+        let dir = temp_dir("patch");
+        let path = dir.join("settings.json");
+        fs::write(&path, SETTINGS).expect("write");
+        assert!(patch_file(&path));
+        let patched = fs::read_to_string(&path).expect("read patched");
+        assert!(patched.contains(r#""bellStyle": ["audible", "taskbar"]"#));
+        let backup = dir.join("settings.json.duckweed.bak");
+        assert_eq!(fs::read_to_string(&backup).expect("backup"), SETTINGS);
+        assert!(!patch_file(&path), "the second run is a no-op");
+        assert_eq!(fs::read_to_string(&path).expect("read again"), patched);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patch_file_leaves_an_explicit_bell_style_alone() {
+        let dir = temp_dir("explicit");
+        let path = dir.join("settings.json");
+        let text = "{\n    \"profiles\": {\n        \"defaults\": {\n            \"bellStyle\": \"none\"\n        }\n    }\n}\n";
+        fs::write(&path, text).expect("write");
+        assert!(!patch_file(&path));
+        assert_eq!(fs::read_to_string(&path).expect("read"), text);
+        assert!(!dir.join("settings.json.duckweed.bak").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patch_file_skips_a_broken_file() {
+        let dir = temp_dir("broken");
+        let path = dir.join("settings.json");
+        fs::write(&path, "{\"profiles\": {").expect("write");
+        assert!(!patch_file(&path));
+        assert!(!dir.join("settings.json.duckweed.bak").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patch_file_stops_when_the_backup_cannot_be_written() {
+        let dir = temp_dir("backup-fail");
+        let path = dir.join("settings.json");
+        fs::write(&path, SETTINGS).expect("write");
+        // A directory at the backup path makes fs::copy fail.
+        fs::create_dir(dir.join("settings.json.duckweed.bak")).expect("backup dir");
+        assert!(!patch_file(&path));
+        assert_eq!(fs::read_to_string(&path).expect("read"), SETTINGS);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patch_file_stops_when_the_atomic_replace_cannot_start() {
+        let dir = temp_dir("temp-fail");
+        let path = dir.join("settings.json");
+        fs::write(&path, SETTINGS).expect("write");
+        // A directory at the temp path makes fs::write fail before rename.
+        fs::create_dir(dir.join("settings.json.duckweed.tmp")).expect("temp dir");
+        assert!(!patch_file(&path));
+        assert_eq!(fs::read_to_string(&path).expect("read"), SETTINGS);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patch_file_missing_path_is_ignored() {
+        let dir = temp_dir("missing");
+        assert!(!patch_file(&dir.join("settings.json")));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
