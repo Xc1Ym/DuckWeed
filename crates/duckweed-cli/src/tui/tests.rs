@@ -1,5 +1,6 @@
 //! Unit tests for the TUI, moved out of the old monolithic `tui.rs` unchanged.
 
+use super::status;
 use super::*;
 use duckweed_core::memory::{MemoryEntry, MemoryScope};
 use duckweed_core::session::StoredUsage;
@@ -3267,6 +3268,95 @@ fn approval_requests_from_children_queue_instead_of_overwriting() {
         PermissionChoice::Deny
     );
     assert!(app.pending_approval.is_none());
+}
+
+/// One approval request with the reply channel the panel answers through.
+fn approval_event(
+    id: &str,
+    name: &str,
+    arguments: &str,
+) -> (SessionEvent, oneshot::Receiver<PermissionChoice>) {
+    let (reply, decision) = oneshot::channel();
+    (
+        SessionEvent::PermissionRequest {
+            gen: 0,
+            call: ToolCall::new(id, name, arguments),
+            reason: "手动模式：每次工具调用都需要确认".into(),
+            agent: None,
+            reply,
+        },
+        decision,
+    )
+}
+
+#[test]
+fn a_pending_approval_marks_the_terminal_waiting() {
+    let (tx, _rx) = mpsc::channel(8);
+    let mut app = tool_test_app();
+    assert_eq!(app.session_status(), status::SessionStatus::Idle);
+
+    let (event, mut decision) = approval_event("call_1", "bash", "{\"command\":\"ls\"}");
+    feed(&mut app, event);
+    assert_eq!(app.session_status(), status::SessionStatus::Waiting);
+
+    app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), &tx)
+        .expect("allow");
+    assert_eq!(
+        decision.try_recv().expect("decision"),
+        PermissionChoice::AllowOnce
+    );
+    assert_eq!(app.session_status(), status::SessionStatus::Idle);
+}
+
+#[test]
+fn queued_approvals_keep_the_terminal_waiting_until_all_are_answered() {
+    let (tx, _rx) = mpsc::channel(8);
+    let mut app = tool_test_app();
+    for id in ["call_1", "call_2"] {
+        let (event, _decision) = approval_event(id, "bash", "{\"command\":\"ls\"}");
+        feed(&mut app, event);
+    }
+    assert_eq!(app.session_status(), status::SessionStatus::Waiting);
+
+    app.on_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), &tx)
+        .expect("allow");
+    assert_eq!(app.session_status(), status::SessionStatus::Waiting);
+
+    app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE), &tx)
+        .expect("deny");
+    assert_eq!(app.session_status(), status::SessionStatus::Idle);
+}
+
+#[test]
+fn plan_offers_and_trust_prompts_are_waiting_too() {
+    let mut app = tool_test_app();
+    app.plan_offer = Some(PlanOffer { index: 0 });
+    assert_eq!(app.session_status(), status::SessionStatus::Waiting);
+    app.plan_offer = None;
+    app.trust_prompt = Some(TrustPrompt { index: 0 });
+    assert_eq!(app.session_status(), status::SessionStatus::Waiting);
+    app.trust_prompt = None;
+    assert_eq!(app.session_status(), status::SessionStatus::Idle);
+}
+
+#[test]
+fn a_running_tool_marks_the_terminal_busy() {
+    let mut app = tool_test_app();
+    let call = ToolCall::new("call_1", "bash", "{\"command\":\"ls\"}");
+    feed(&mut app, SessionEvent::ToolStarted { gen: 0, call });
+    assert_eq!(app.session_status(), status::SessionStatus::Busy);
+
+    feed(
+        &mut app,
+        SessionEvent::ToolFinished {
+            gen: 0,
+            id: "call_1".into(),
+            name: "bash".into(),
+            output: "ok".into(),
+            elapsed: Duration::from_millis(4),
+        },
+    );
+    assert_eq!(app.session_status(), status::SessionStatus::Idle);
 }
 
 fn started_msg(

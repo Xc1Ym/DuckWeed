@@ -172,6 +172,7 @@ impl App {
             self.messages.push(entry);
         }
         self.session.restore_archive(&data);
+        self.clear_approvals();
         self.last_input_tokens = None;
         self.task_finished_at = None;
         self.compacted_this_task = false;

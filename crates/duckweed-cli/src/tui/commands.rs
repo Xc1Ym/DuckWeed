@@ -347,7 +347,7 @@ impl App {
                 self.compacted_this_task = false;
                 self.permission_gate.clear_always();
                 self.trust_confirm = false;
-                self.pending_approval = None;
+                self.clear_approvals();
                 self.plan_offer = None;
                 self.input.clear();
                 self.auto_scroll = true;

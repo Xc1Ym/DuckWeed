@@ -415,21 +415,13 @@ impl App {
                 reply,
                 ..
             } => {
-                let pending = PendingApproval {
+                self.enqueue_approval(PendingApproval {
                     call,
                     reason,
                     agent,
                     reply: Some(reply),
                     index: 0,
-                };
-                self.approval_scroll = 0;
-                // Children can ask while the main agent's panel is open, so
-                // requests queue instead of overwriting each other.
-                if self.pending_approval.is_none() {
-                    self.pending_approval = Some(pending);
-                } else {
-                    self.approval_queue.push_back(pending);
-                }
+                });
             }
             SessionEvent::SubagentStarted {
                 id,
@@ -540,6 +532,31 @@ impl App {
             | SessionEvent::Compacted { .. }
             | SessionEvent::RunEnded { .. } => {}
         }
+    }
+
+    /// Put a request into the approval panel or its queue.
+    ///
+    /// Children can ask while the main agent's panel is open, so requests
+    /// queue instead of overwriting each other. The terminal tab and title
+    /// switch to "waiting" on the next tick while anything is queued.
+    pub(super) fn enqueue_approval(&mut self, pending: PendingApproval) {
+        self.approval_scroll = 0;
+        if self.pending_approval.is_none() {
+            self.pending_approval = Some(pending);
+        } else {
+            self.approval_queue.push_back(pending);
+        }
+    }
+
+    /// Drop every pending approval.
+    ///
+    /// Dropping the reply sender makes the agent see a closed channel and treat
+    /// the request as denied, which is what a cleared or cancelled session
+    /// needs.
+    pub(super) fn clear_approvals(&mut self) {
+        self.pending_approval = None;
+        self.approval_queue.clear();
+        self.approval_scroll = 0;
     }
 
     pub(super) fn finish_round(&mut self, elapsed: Duration) {

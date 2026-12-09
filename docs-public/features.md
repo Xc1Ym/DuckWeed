@@ -404,6 +404,30 @@ Duckweed 是 **MCP 客户端**：会话启动后在后台连接配置好的服�
   会强制弹出人工审批；`mkfs`/`shutdown`/`reboot`/fork 炸弹仍然一律拒绝，人工批准也不行；
   操作工作区**上级目录**时 `auto` 会转为人工确认，其余模式仍然硬拒绝。
 
+### 终端状态提醒（不需要桌面通知）
+
+审批和“需要你”的状态直接写进终端界面，不弹系统通知，也不运行 `osascript` / `notify-send`：
+
+- **主形式**：审批面板直接接管输入区（见上节），必须回答后才会继续；这是最明确的提示。
+- **标签/标题（切到别的标签页也能看到）**：会话状态变化时写终端状态：
+  - iTerm2：OSC 21337，标签显示状态点和文字——等待审批（蓝点）、执行中…（橙点）、空闲（绿点）；
+  - 支持 Program Status Protocol（OSC 7501）的终端：收到 `state=blocked:kind=permission`（等待审批）、`state=working`（执行中）或 `state=idle`，由终端自己显示状态；
+  - 其它终端：改写窗口/标签标题——`🔴 Duckweed · 等待审批`、`◐ Duckweed · 执行中`，空闲时恢复为 `Duckweed`。
+  - **Apple Terminal** 不认状态协议，额外在进入等待时发送一次终端铃；在 Terminal → 设置 → 描述文件 → 高级里打开
+    “Bounce dock icon”或“Visual bell”（或“Audible bell”）后，后台时会弹 Dock 图标/闪窗，否则只有标题红点。
+  - **Windows Terminal / conhost** 同样没有状态协议：进入等待时发送 BEL。Windows Terminal 默认 `bellStyle=audible`
+    会响一声；设置 → 配置文件 → 默认值 → 高级 → “Bell notification style” 勾选 “Flash taskbar”
+    （或 settings.json 的 `"bellStyle": ["taskbar"]`）后，后台时会闪任务栏按钮。conhost 只会响铃/改标题。
+  - **Windows Terminal 自动配置**：在 Windows Terminal 会话（`WT_SESSION` 存在）中首次启动时，如果
+    `profiles.defaults` 没有显式 `bellStyle`，DuckWeed 会写入 `"bellStyle": ["audible", "taskbar"]`，
+    原文件备份为 `settings.json.duckweed.bak`；已有 `defaults.bellStyle` 显式设置时不改，单个 profile 自己的
+    `bellStyle` 覆盖仍然优先（不会被扫描或修改）。`DUCKWEED_WT_SETTINGS=off` 可关闭。
+- **状态优先级**：审批、计划确认、项目信任对话框 > 运行中的模型/压缩/工具/子代理 > 空闲；待审批队列清空后自动恢复。
+- **tmux**：OSC 7501 和 OSC 21337 需要 `set -g allow-passthrough on`（隐藏 pane 需要 `all`，tmux 3.4+）；
+  标题由 tmux 自己处理，不依赖 passthrough。
+- **降级**：终端不认识的序列会被忽略；没有状态协议的终端仍有标题标记。不写对话，也不影响审批结果。
+- **范围**：审批、计划确认、项目信任；`--plain` 没有 TUI，不显示。
+
 ## 系统提示词
 
 DuckWeed 启动时自带一套**红队 Harness 系统提示词**（`crates/duckweed-core/src/prompt.rs`），
