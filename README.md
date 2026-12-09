@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Xc1Ym/DuckWeed-CLI/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Xc1Ym/DuckWeed-CLI/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/Xc1Ym/DuckWeed/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Xc1Ym/DuckWeed/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE-MIT"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-63BD55.svg"></a>
   <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-079AB7.svg?logo=rust&logoColor=white">
   <img alt="macOS / Linux / Windows" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-555555.svg">
@@ -39,7 +39,7 @@ cargo build --release          # 产物：target/release/duckweed
 ./target/release/duckweed
 ```
 
-也可以从 [Releases](https://github.com/Xc1Ym/DuckWeed-CLI/releases) 下载 macOS / Linux / Windows 预编译二进制。
+也可以从 [Releases](https://github.com/Xc1Ym/DuckWeed/releases) 下载 macOS / Linux / Windows 预编译二进制。
 
 ### 首次启动
 
