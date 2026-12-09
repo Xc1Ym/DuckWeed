@@ -109,7 +109,7 @@ BEGIN
       VALUE "FileDescription", "Duckweed - AI red-team terminal"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "duckweed"
-      VALUE "LegalCopyright", "MIT License"
+      VALUE "LegalCopyright", "AGPL-3.0-only"
       VALUE "OriginalFilename", "duckweed.exe"
       VALUE "ProductName", "Duckweed"
       VALUE "ProductVersion", "{version}"

@@ -115,11 +115,11 @@ MCP OAuth（SHA-256/base64url/PKCE 向量、令牌存储与刷新、发现/动�
 ## 目录
 
 ```
-crates/harness-llm      MIT   三种 wire format 的流式客户端
-crates/duckweed-core    MIT   引擎：agent 循环、会话运行时、权限、技能、子代理、后台任务、
+crates/harness-llm      AGPL  三种 wire format 的流式客户端
+crates/duckweed-core    AGPL  引擎：agent 循环、会话运行时、权限、技能、子代理、后台任务、
                               Hooks、插件、记忆、项目信任、MCP 客户端（配置、JSON-RPC、
                               stdio / Streamable HTTP 传输、OAuth、服务器注册表）
-crates/duckweed-cli     MIT   终端前端（二进制 duckweed）：全屏 TUI 与 --plain 行式模式
+crates/duckweed-cli     AGPL  终端前端（二进制 duckweed）：全屏 TUI 与 --plain 行式模式
   └ src/tui                   全屏 TUI
   └ src/markdown              终端 Markdown 渲染
   └ assets                    Windows 可执行文件图标（duckweed.ico）

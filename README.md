@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Xc1Ym/DuckWeed/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Xc1Ym/DuckWeed/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="LICENSE-MIT"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-63BD55.svg"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg"></a>
   <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-079AB7.svg?logo=rust&logoColor=white">
   <img alt="macOS / Linux / Windows" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-555555.svg">
 </p>
@@ -131,4 +131,6 @@ P0（当前）：Rust harness + 交互式 CLI。之后依次是平台化（任�
 
 ## 开源协议
 
-MIT，见 [LICENSE-MIT](LICENSE-MIT)。
+[AGPL-3.0-only](LICENSE)，Copyright (C) 2026 Duckweed contributors。分发本程序或通过网络提供服务时，须按 AGPL 提供完整源码。
+
+v0.1.6 及更早版本按 MIT 发布，该授权不可撤销。
